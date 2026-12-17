@@ -26,16 +26,26 @@ open build/inlook.app
 
 ## 添加账号
 
-首次启动时只需填写邮箱地址和密码。应用按地址自动识别服务器：常见邮箱直接识别，学校或公司域名会通过系统 DNS 查询其 MX 记录（例如 brown.edu 识别为由 Google 托管）；无法识别时推测 `imap.<域名>` 并展开高级设置供核对。登录失败的原因和做法显示在密码框下方，服务器原话收在“详细信息”中。客户端使用隐式 TLS，默认端口 993。登录和收件箱验证成功后，应用才保存账号。请只在本机应用的密码框里填写凭据。
+首次启动时填写邮箱地址：Google 邮箱直接用 Google 账号登录，其它邮箱填写密码或授权码。应用按地址自动识别服务器：常见邮箱直接识别，学校或公司域名会通过系统 DNS 查询其 MX 记录（例如 brown.edu 识别为由 Google 托管）；无法识别时推测 `imap.<域名>` 并展开高级设置供核对。登录失败的原因和做法显示在密码框下方，服务器原话收在“详细信息”中。客户端使用隐式 TLS，默认端口 993。登录和收件箱验证成功后，应用才保存账号。请只在本机应用的密码框里填写凭据。
 
 | 邮箱 | 应用预设的服务器 | 获取凭据的入口 |
 | --- | --- | --- |
-| Gmail | imap.gmail.com | 开启两步验证后，在 [应用专用密码](https://myaccount.google.com/apppasswords) 中生成密码。学校或公司的 Google 邮箱若禁用该入口，需要等待后续版本的 Google 登录。 |
+| Gmail 与 Google 托管的学校/公司邮箱 | imap.gmail.com | 默认“用 Google 登录”（见下节）。备选：高级设置中打开“改用应用专用密码”，开启两步验证后在 [应用专用密码](https://myaccount.google.com/apppasswords) 中生成。 |
 | QQ、Foxmail | imap.qq.com | 网页邮箱设置中开启 IMAP 服务，按照提示生成授权码。 |
 | 网易 163、126 | imap.163.com、imap.126.com | 网页邮箱设置的 POP3/SMTP/IMAP 页面中开启 IMAP 并新增客户端授权密码。 |
 | iCloud | imap.mail.me.com | 在 [Apple 账户](https://account.apple.com/) 的登录与安全中生成 App 专用密码。 |
 | 腾讯企业邮箱 | imap.exmail.qq.com | 在企业邮箱网页版设置中生成客户端专用密码，具体取决于组织策略。 |
 | 其他 IMAP | 手动填写 | 使用服务商提供的主机、TLS 端口、用户名和允许 IMAP 登录的密码。 |
+
+## 用 Google 登录
+
+Gmail 和由 Google 托管的学校/公司邮箱（例如 brown.edu）在添加时不需要密码：点“用 Google 登录”，系统会打开 Google 自己的登录页面，支持学校单点登录、两步验证和通行密钥；在 Google 页面同意授权后自动回到 inlook 完成添加。inlook 看不到 Google 密码，登录授权只保存在钥匙串中，并在后台自动续期。
+
+- **需要先配置客户端**：按 [google-cloud-setup.md](specs/003-google-oauth-login/google-cloud-setup.md) 在自己的 Google Cloud 项目里创建“iOS”类型的 OAuth 客户端并发布为“正式版”，然后复制 `Config/google-oauth.env.example` 为 `Config/google-oauth.env`，填入客户端 ID，再运行 `scripts/build-app.sh`。该文件不会提交到 git。没有配置时，“用 Google 登录”自动隐藏，Gmail 使用应用专用密码。
+- **“Google 尚未验证此应用”**：自用的客户端未经 Google 审核，登录时会出现这个提示，点“高级 → 转到 inlook”即可。
+- **需要重新登录**：如果在 Google 账号里撤销了 inlook 的访问或修改了密码，侧边栏会显示“需要重新登录”，点一下重新登录即可恢复，已下载的邮件都保留。网络问题只显示为临时状态并自动重试。
+- **被管理员拦截**：学校或公司可能禁止未审核的应用访问邮件。此时 Google 页面会显示“访问被阻止”，inlook 会说明原因；只能请 IT 部门允许 inlook，或在组织允许时改用应用专用密码。
+- 已经用应用专用密码添加的 Gmail 账号照常可用，也可以在“设置 → 账号”中点“改用 Google 登录…”。删除 Google 账号时，inlook 会同时尝试在 Google 撤销授权。
 
 ## 阅读与搜索
 

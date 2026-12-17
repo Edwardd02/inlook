@@ -2,7 +2,7 @@ import Foundation
 
 /// Tables from data-model.md. Constraints mirror the field rules documented there.
 enum Schema {
-    static let version = 2
+    static let version = 3
 
     static func create(in db: SQLiteDatabase) throws {
         try db.execute("""
@@ -15,6 +15,7 @@ enum Schema {
             port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
             username TEXT NOT NULL,
             created_at REAL NOT NULL,
+            auth \(authColumnSQL),
             UNIQUE(email, host));
 
         \(folderTableSQL(name: "folder", roles: ["inbox", "sent", "junk"], ifNotExists: true))
@@ -81,6 +82,7 @@ enum Schema {
             target TEXT NOT NULL CHECK(target IN ('junk', 'inbox')));
         """)
         try migrateFolderRoles(in: db)
+        try addAuthColumn(in: db)
         try db.execute("PRAGMA user_version = \(version)")
     }
 
@@ -104,6 +106,17 @@ enum Schema {
             last_full_reconcile REAL,
             UNIQUE(account_id, role));
         """
+    }
+
+    /// data-model.md Account.auth
+    static let authColumnSQL = "TEXT NOT NULL DEFAULT 'password' CHECK(auth IN ('password', 'google'))"
+
+    /// v2 → v3: existing accounts signed in with a password (FR-218).
+    private static func addAuthColumn(in db: SQLiteDatabase) throws {
+        var hasAuth = false
+        try db.query("SELECT 1 FROM pragma_table_info('account') WHERE name = 'auth'") { _ in hasAuth = true }
+        guard !hasAuth else { return }
+        try db.execute("ALTER TABLE account ADD COLUMN auth \(authColumnSQL)")
     }
 
     /// v1 → v2: SQLite cannot change a CHECK constraint, so a v1 folder table (inbox/sent only) is rebuilt.

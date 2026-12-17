@@ -101,3 +101,32 @@ extension RemoveAccountTests {
         await h.service.clearCache()
     }
 }
+
+// MARK: - Google accounts (FR-221)
+
+extension RemoveAccountTests {
+    @Test func removingGoogleAccountDeletesAndRevokesGrant() async throws {
+        let server = FakeIMAPServer(options: .init(username: "a@gmail.com"))
+        let h = try ServiceHarness(server)
+        let account = try await h.addGoogleAccount(server)
+        let refreshToken = try #require(h.grants.grant(for: account.id)?.refreshToken)
+        await h.service.removeAccount(account.id)
+        await h.service.revocation?.value
+        #expect(h.grants.grant(for: account.id) == nil)
+        #expect(await h.service.accounts().isEmpty)
+        #expect(h.google.revokeCount == 1)
+        #expect(h.google.requests.last?.form["token"] == refreshToken)
+    }
+
+    @Test func failedRevocationDoesNotBlockRemoval() async throws {
+        let server = FakeIMAPServer(options: .init(username: "a@gmail.com"))
+        let google = FakeGoogleAuthServer(email: "a@gmail.com")
+        let h = try ServiceHarness(server, google: google)
+        let account = try await h.addGoogleAccount(server)
+        google.refreshBehavior = .network(.notConnectedToInternet) // the network is down
+        await h.service.removeAccount(account.id)
+        await h.service.revocation?.value
+        #expect(await h.service.accounts().isEmpty)
+        #expect(h.grants.grant(for: account.id) == nil)
+    }
+}

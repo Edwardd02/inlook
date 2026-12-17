@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import MyMailCore
@@ -310,9 +311,67 @@ final class AppModel {
     func addAccount(_ draft: AccountDraft, password: String) async throws {
         guard let service else { return }
         let account = try await service.addAccount(draft, password: password)
+        await added(account)
+    }
+
+    private func added(_ account: Account) async {
+        guard let service else { return }
         accounts = await service.accounts()
         sidebarSelection = .allInboxes
         statuses[account.id] = await service.status(account.id)
         reload()
+    }
+
+    // MARK: Google sign-in (spec 003)
+
+    let googleSignIn = SystemGoogleSignIn()
+
+    /// Whether this build has a Google sign-in client (FR-222).
+    var googleSignInAvailable: Bool { service?.googleSignInAvailable ?? false }
+
+    /// Opens Google's page with the address filled in and exchanges the result. nil = the user closed it (FR-206).
+    func authorizeWithGoogle(hint: String) async throws -> GoogleAuthorization? {
+        guard let service, let config = service.googleConfig else { throw MailError.reauthRequired(.clientChanged, detail: "此版本的 inlook 没有配置 Google 登录") }
+        let request = GoogleAuthRequest(config: config, loginHint: hint)
+        guard let callback = try await googleSignIn.authorize(request),
+              let code = try request.authorizationCode(from: callback) else { return nil }
+        NSApp.activate()
+        return try await service.completeGoogleSignIn(code: code, request: request)
+    }
+
+    func addGoogleAccount(_ authorization: GoogleAuthorization) async throws {
+        guard let service else { return }
+        let account = try await service.addGoogleAccount(authorization)
+        await added(account)
+    }
+
+    /// Accounts currently going through “重新登录” / “改用 Google 登录”.
+    var signingIn: Set<String> = []
+
+    /// Sign in again (FR-213), or move an app-password Gmail account to Google sign-in (FR-219).
+    func signInAgain(_ account: Account) {
+        guard !signingIn.contains(account.id), let service else { return }
+        signingIn.insert(account.id)
+        Task {
+            defer { signingIn.remove(account.id) }
+            do {
+                guard let authorization = try await authorizeWithGoogle(hint: account.email) else { return }
+                try await service.reauthorize(account.id, with: authorization)
+                await reloadAccounts()
+            } catch let e as MailError {
+                Self.present(e)
+            } catch {
+                Self.present(.googleSignInFailed(error.localizedDescription))
+            }
+        }
+    }
+
+    /// A one-off explanation for failures outside the add-account form.
+    static func present(_ error: MailError) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = error.userMessage
+        alert.informativeText = [error.advice, error.serverDetail.map { "详细信息：\($0)" }].compactMap { $0 }.joined(separator: "\n\n")
+        alert.runModal()
     }
 }

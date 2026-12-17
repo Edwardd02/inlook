@@ -22,7 +22,7 @@ struct SidebarView: View {
                     Label("已发送", systemImage: "paperplane")
                         .tag(SidebarItem.folder(account.id, .sent))
                         .contextMenu { actions(account) }
-                    AccountStatusLine(status: model.statuses[account.id])
+                    AccountStatusLine(status: model.statuses[account.id], account: account)
                         .selectionDisabled()
                         .contextMenu { actions(account) }
                 } header: {
@@ -65,7 +65,9 @@ struct SidebarView: View {
 }
 
 struct AccountStatusLine: View {
+    @Environment(AppModel.self) private var model
     let status: SyncStatus?
+    var account: Account?
     @State private var showDetails = false
 
     var body: some View {
@@ -96,17 +98,55 @@ struct AccountStatusLine: View {
         .foregroundStyle(.secondary)
     }
 
+    /// Google sign-in problems get a short label and a 重新登录 button (contracts/ui.md 侧边栏).
+    private func googleLabel(_ e: MailError) -> (title: String, action: String)? {
+        switch e {
+        case .reauthRequired: ("需要重新登录", "重新登录")
+        case .blockedByAdmin: ("被管理员拦截", "重新尝试登录")
+        case .googleScopeMissing: ("缺少邮件权限", "重新登录")
+        default: nil
+        }
+    }
+
     private func errorButton(_ e: MailError, paused: Bool) -> some View {
         let detail = [e.userMessage, e.advice, e.serverDetail].compactMap { $0 }.joined(separator: "\n")
+        let google = googleLabel(e)
+        let canSignIn = google != nil && model.googleSignInAvailable && account != nil
         return Button { showDetails.toggle() } label: {
-            Label(e.userMessage, systemImage: paused ? "pause.circle" : "exclamationmark.triangle")
+            Label(google?.title ?? e.userMessage, systemImage: paused ? "pause.circle" : google != nil ? "person.crop.circle.badge.exclamationmark" : "exclamationmark.triangle")
                 .lineLimit(2)
-                .foregroundStyle(paused ? Color.orange : .red)
+                .foregroundStyle(paused || google != nil ? Color.orange : .red)
         }
         .buttonStyle(.plain)
         .help(detail)
         .popover(isPresented: $showDetails) {
-            Text(detail).textSelection(.enabled).frame(width: 260, alignment: .leading).padding()
+            VStack(alignment: .leading, spacing: 10) {
+                Text(e.userMessage).font(.callout.weight(.medium))
+                Text(e.advice).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let server = e.serverDetail {
+                    DisclosureGroup("详细信息") {
+                        Text(server).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
+                }
+                if canSignIn, let account, let google {
+                    HStack {
+                        Spacer()
+                        Button(google.action) {
+                            showDetails = false
+                            model.signInAgain(account)
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(model.signingIn.contains(account.id))
+                    }
+                }
+            }
+            .textSelection(.enabled)
+            .frame(width: 280, alignment: .leading)
+            .padding()
         }
     }
 }

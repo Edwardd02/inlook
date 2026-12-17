@@ -43,6 +43,10 @@ final class FakeIMAPServer: @unchecked Sendable {
         var noJunk = false
         /// Withhold the MOVE capability (forces COPY + EXPUNGE).
         var noMove = false
+        /// Access tokens accepted by AUTHENTICATE XOAUTH2.
+        var validTokens: Set<String> = []
+        /// Answer AUTHENTICATE with this NO right away (e.g. IMAP disabled by the domain's admin).
+        var oauthNoText: String?
     }
 
     final class Mailbox {
@@ -78,6 +82,8 @@ final class FakeIMAPServer: @unchecked Sendable {
         var authenticated = false
         var selected: Mailbox?
         var idBeforeLogin = false
+        /// Tag of an AUTHENTICATE waiting for the client's empty reply to the "+" challenge.
+        var pendingAuthTag: String?
     }
 
     private let lock = NSLock()
@@ -254,7 +260,22 @@ final class FakeIMAPServer: @unchecked Sendable {
         return (out, false)
     }
 
+    /// Lets the fake accept a token issued by FakeGoogleAuthServer.
+    func acceptToken(_ token: String) {
+        lock.withLock { _options.validTokens.insert(token) }
+    }
+
+    func revokeAllTokens() {
+        lock.withLock { _options.validTokens = [] }
+    }
+
     private func handle(_ line: [UInt8], _ s: Session) -> Reply {
+        // Gmail-style XOAUTH2 failure: after the "+" challenge the client sends an empty line, then gets NO.
+        if let tag = s.pendingAuthTag {
+            s.pendingAuthTag = nil
+            lock.withLock { _log.append("(empty reply to challenge)") }
+            return .output(Array("\(tag) NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n".utf8))
+        }
         var t = IMAPTokenizer(line)
         guard let tag = t.next()?.asString, var name = t.next()?.asString?.uppercased() else {
             return .output(Array("* BAD parse error\r\n".utf8))
@@ -301,6 +322,22 @@ final class FakeIMAPServer: @unchecked Sendable {
                 return ok([], "LOGIN completed")
             }
             return no(o.authFailureText)
+        case "AUTHENTICATE":
+            guard args.count >= 2, args[0].asString?.uppercased() == "XOAUTH2",
+                  let encoded = args[1].asString, let raw = Data(base64Encoded: encoded) else {
+                return bad("unsupported AUTHENTICATE")
+            }
+            if let refusal = o.oauthNoText { return no(refusal) }
+            let fields = String(decoding: raw, as: UTF8.self).split(separator: "\u{1}").map(String.init)
+            let user = fields.first { $0.hasPrefix("user=") }.map { String($0.dropFirst(5)) } ?? ""
+            let token = fields.first { $0.hasPrefix("auth=Bearer ") }.map { String($0.dropFirst(12)) } ?? ""
+            if user.lowercased() == o.username.lowercased() && o.validTokens.contains(token) {
+                s.authenticated = true
+                return ok([], "AUTHENTICATE completed")
+            }
+            s.pendingAuthTag = tag
+            let challenge = Data(#"{"status":"400","schemes":"Bearer","scope":"https://mail.google.com/"}"#.utf8).base64EncodedString()
+            return .output(Array("+ \(challenge)\r\n".utf8))
         case "LOGOUT":
             return .outputThenClose(Array("* BYE logging out\r\n\(tag) OK LOGOUT completed\r\n".utf8))
         case "LIST", "XLIST":

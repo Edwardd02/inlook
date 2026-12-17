@@ -5,13 +5,21 @@ import Foundation
 struct ServiceHarness {
     let service: MailService
     let credentials: InMemoryCredentialStore
+    let grants: InMemoryGoogleGrantStore
+    let google: FakeGoogleAuthServer
     let directory: URL
 
     init(_ server: FakeIMAPServer, servers: [String: FakeIMAPServer] = [:],
          disk: @escaping @Sendable (URL) -> Int64 = { _ in Int64.max },
          commandTimeout: Duration = .seconds(5),
-         now: @escaping @Sendable () -> Date = { Date() }) throws {
+         now: @escaping @Sendable () -> Date = { Date() },
+         google: FakeGoogleAuthServer? = nil,
+         googleConfig: GoogleOAuthConfig? = FakeGoogleAuthServer.config) throws {
         credentials = InMemoryCredentialStore()
+        grants = InMemoryGoogleGrantStore()
+        let google = google ?? FakeGoogleAuthServer(email: server.options.username)
+        if google.onIssue == nil { google.onIssue = { [server] token in server.acceptToken(token) } }
+        self.google = google
         directory = makeTempDirectory()
         let defaultFactory = server.transportFactory()
         let byHost = servers.mapValues { $0.transportFactory() }
@@ -21,7 +29,8 @@ struct ServiceHarness {
         }
         let env = MailEnvironment(transportFactory: factory, credentials: credentials, availableDiskBytes: disk,
                                   pollInterval: .seconds(3600), fullReconcileInterval: 3600,
-                                  commandTimeout: commandTimeout, interactiveIdleTimeout: .seconds(1), now: now)
+                                  commandTimeout: commandTimeout, interactiveIdleTimeout: .seconds(1), now: now,
+                                  http: google, googleGrants: grants, googleConfig: googleConfig)
         service = try MailService(directory: directory, cacheDirectory: directory.appendingPathComponent("Cache"), environment: env)
     }
 
@@ -33,6 +42,12 @@ struct ServiceHarness {
         let o = server.options
         return try await service.addAccount(AccountDraft(email: o.username, providerID: provider, host: host),
                                             password: o.password, startSync: false)
+    }
+
+    /// Adds the fake server's account through Google sign-in.
+    @discardableResult
+    func addGoogleAccount(_ server: FakeIMAPServer, startSync: Bool = false) async throws -> Account {
+        try await service.addGoogleAccount(google.authorization(email: server.options.username), startSync: startSync)
     }
 
     func folder(_ account: Account, _ role: FolderRole) async throws -> FolderState {

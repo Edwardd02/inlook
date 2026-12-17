@@ -1,8 +1,9 @@
 import SwiftUI
 import MyMailCore
 
-/// 添加账号 (spec 002 US4): only address and password; the server is recognised from the address,
-/// and a failed login is explained right under the password field (contracts/ui.md).
+/// 添加账号 (spec 002 US4, spec 003 US1): the server is recognised from the address. Google mailboxes
+/// (Gmail and Google-hosted school/work domains) sign in on Google's own page; app passwords stay under 高级.
+/// A failed login is explained right where the user acts (contracts/ui.md).
 struct AddAccountView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -20,8 +21,19 @@ struct AddAccountView: View {
     @State private var discovered: DiscoveredServer?
     @State private var error: MailError?
     @State private var lookup: Task<Void, Never>?
+    /// 高级 › 改用应用专用密码 (FR-217)
+    @State private var usePassword = false
+    @State private var signingIn = false
+    /// The user closed Google's page on a school/work domain: explain a possible admin block (research.md R207).
+    @State private var cancelHint = false
+    /// Signed in to another account than the one typed (FR-205)
+    @State private var mismatch: GoogleAuthorization?
 
     private var provider: Provider { discovered?.provider ?? Provider.find(id: "custom")! }
+    private var isGoogle: Bool { discovered?.provider.id == "gmail" }
+    /// Sign in on Google's page instead of typing a password.
+    private var useGoogle: Bool { isGoogle && model.googleSignInAvailable && !usePassword }
+    private var domain: String { email.split(separator: "@").last.map(String.init) ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -31,7 +43,8 @@ struct AddAccountView: View {
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("添加邮箱账号").font(.title3.weight(.semibold))
-                    Text("输入邮箱地址和密码，服务器会自动识别。").font(.callout).foregroundStyle(.secondary)
+                    Text(useGoogle ? "输入邮箱地址，然后在 Google 页面上登录。" : "输入邮箱地址和密码，服务器会自动识别。")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
 
@@ -42,13 +55,22 @@ struct AddAccountView: View {
                 discoveryLine
             }
 
-            field(provider.passwordLabel) {
-                SecureField("", text: $password)
-                    .textFieldStyle(.roundedBorder)
-                if let error { ErrorCallout(error: error) }
+            if useGoogle {
+                googleSection
+            } else {
+                field(provider.passwordLabel) {
+                    SecureField("", text: $password)
+                        .textFieldStyle(.roundedBorder)
+                    if let error { ErrorCallout(error: error) }
+                }
             }
 
             DisclosureGroup("高级设置", isExpanded: $showAdvanced) {
+                if isGoogle && model.googleSignInAvailable {
+                    Toggle("改用应用专用密码", isOn: $usePassword)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 8)
+                }
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                     GridRow {
                         Text("IMAP 服务器").foregroundStyle(.secondary)
@@ -69,27 +91,119 @@ struct AddAccountView: View {
             }
 
             HStack {
-                if verifying {
+                if verifying || signingIn {
                     ProgressView().controlSize(.small)
-                    Text("正在验证…").font(.callout).foregroundStyle(.secondary)
+                    Text(signingIn && !verifying ? "正在等待 Google 登录…" : "正在验证…").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("取消") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(verifying)
-                Button("添加") { submit() }
+                if signingIn && !verifying {
+                    Button("取消登录") { model.googleSignIn.cancel() }
+                        .keyboardShortcut(.cancelAction)
+                } else {
+                    Button("取消") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(verifying)
+                }
+                if useGoogle {
+                    Button { signInWithGoogle() } label: {
+                        Label("用 Google 登录", systemImage: "person.badge.key")
+                    }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(verifying || !email.contains("@") || password.isEmpty || host.isEmpty)
+                    .disabled(signingIn || verifying || discovering || !email.contains("@"))
+                } else {
+                    Button("添加") { submit() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(verifying || !email.contains("@") || password.isEmpty || host.isEmpty)
+                }
             }
+        }
+        .alert("登录的不是这个邮箱", isPresented: Binding(get: { mismatch != nil }, set: { if !$0 { mismatch = nil } }),
+               presenting: mismatch) { auth in
+            Button("添加 \(auth.email)") { add(auth) }
+                .keyboardShortcut(.defaultAction)
+            Button("重新登录") { signInWithGoogle() }
+            Button("取消", role: .cancel) {}
+        } message: { auth in
+            Text("你登录的是 \(auth.email)，不是 \(email.trimmingCharacters(in: .whitespaces))。")
         }
         .padding(24)
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: email) {
             error = nil
+            cancelHint = false
             scheduleLookup()
         }
         .onChange(of: password) { error = nil }
+        .onChange(of: usePassword) { error = nil; cancelHint = false }
+    }
+
+    /// FR-201: no password field; what will happen, and a calm explanation when something went wrong.
+    @ViewBuilder private var googleSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("将打开 Google 登录页面，inlook 不会看到你的密码。", systemImage: "lock.shield")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if cancelHint {
+                Text("如果 Google 页面显示“访问被阻止”，说明 \(domain) 的管理员不允许 inlook 访问邮件，可以联系学校或公司的 IT 部门。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let error {
+                ErrorCallout(error: error, alternative: isBlocked(error) ? ("改用应用专用密码", { usePassword = true; showAdvanced = true }) : nil)
+            }
+        }
+    }
+
+    private func isBlocked(_ e: MailError) -> Bool {
+        if case .blockedByAdmin = e { return true }
+        return false
+    }
+
+    private func signInWithGoogle() {
+        error = nil
+        cancelHint = false
+        signingIn = true
+        let typed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { signingIn = false }
+            do {
+                guard let auth = try await model.authorizeWithGoogle(hint: typed) else {
+                    // Closed or declined: back to the form without an error (FR-206).
+                    cancelHint = discovered?.hostedBy != nil
+                    return
+                }
+                if Self.canonical(auth.email) != Self.canonical(typed) {
+                    mismatch = auth
+                    return
+                }
+                try await addGoogle(auth)
+            } catch let e as MailError {
+                error = e
+            } catch {
+                self.error = .googleSignInFailed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func add(_ auth: GoogleAuthorization) {
+        Task {
+            do { try await addGoogle(auth) } catch let e as MailError { error = e } catch { self.error = .server(error.localizedDescription) }
+        }
+    }
+
+    private func addGoogle(_ auth: GoogleAuthorization) async throws {
+        verifying = true
+        defer { verifying = false }
+        try await model.addGoogleAccount(auth)
+        dismiss()
+    }
+
+    private static func canonical(_ email: String) -> String {
+        let e = email.lowercased()
+        return e.hasSuffix("@googlemail.com") ? String(e.dropLast("googlemail.com".count)) + "gmail.com" : e
     }
 
     private func field<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -111,8 +225,8 @@ struct AddAccountView: View {
             HStack(spacing: 6) {
                 Image(systemName: d.confident ? "checkmark.circle" : "questionmark.circle")
                     .foregroundStyle(d.confident ? Color.green : Color.orange)
-                Text(d.summary).fixedSize(horizontal: false, vertical: true)
-                if d.provider.id != "custom" || d.hostedBy != nil {
+                Text(summary(d)).fixedSize(horizontal: false, vertical: true)
+                if !useGoogle && (d.provider.id != "custom" || d.hostedBy != nil) {
                     Button("怎么获取？") { showHowTo.toggle() }
                         .buttonStyle(.link)
                         .popover(isPresented: $showHowTo, arrowEdge: .bottom) { howTo(d) }
@@ -123,11 +237,20 @@ struct AddAccountView: View {
         }
     }
 
+    private func summary(_ d: DiscoveredServer) -> String {
+        guard d.provider.id == "gmail" else { return d.summary }
+        if useGoogle { return d.hostedBy.map { "由 \($0) 托管 · 用 Google 账号登录" } ?? "Gmail · 用 Google 账号登录" }
+        if !model.googleSignInAvailable { return d.summary + "（此版本未配置 Google 登录）" }
+        return d.summary
+    }
+
     private func howTo(_ d: DiscoveredServer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(d.provider.instructions)
             if d.provider.id == "gmail" && d.hostedBy != nil {
-                Text("学校或公司的 Google 邮箱可能不允许应用专用密码；用 Google 账号直接登录会在后续版本支持。")
+                Text(model.googleSignInAvailable
+                     ? "学校或公司的 Google 邮箱可能不允许应用专用密码；关掉“改用应用专用密码”即可用 Google 账号直接登录。"
+                     : "学校或公司的 Google 邮箱可能不允许应用专用密码。")
                     .foregroundStyle(.secondary)
             }
         }
@@ -182,6 +305,8 @@ struct AddAccountView: View {
 /// server's own words folded away (research.md R108).
 private struct ErrorCallout: View {
     let error: MailError
+    /// Another way forward, e.g. 改用应用专用密码 when the admin blocks Google sign-in (contracts/ui.md).
+    var alternative: (title: String, action: () -> Void)?
     @State private var showDetail = false
 
     var body: some View {
@@ -195,6 +320,11 @@ private struct ErrorCallout: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+                if let alternative {
+                    Button(alternative.title, action: alternative.action)
+                        .buttonStyle(.link)
+                        .font(.callout)
+                }
                 if let detail = error.serverDetail {
                     DisclosureGroup("详细信息", isExpanded: $showDetail) {
                         Text(detail)

@@ -1,5 +1,13 @@
 import Foundation
 
+/// How an account signs in to IMAP (data-model.md Account.auth).
+public enum AuthMethod: String, Codable, Sendable, Hashable {
+    /// App password or authorization code, kept in the Keychain
+    case password
+    /// Google sign-in (OAuth); the long-lived grant is kept in the Keychain
+    case google
+}
+
 /// A mailbox the user added (data-model.md Account). The password is never part of it.
 public struct Account: Codable, Sendable, Identifiable, Hashable {
     public var id: String
@@ -10,6 +18,32 @@ public struct Account: Codable, Sendable, Identifiable, Hashable {
     public var port: Int
     public var username: String
     public var createdAt: Date
+    public var auth: AuthMethod
+
+    public init(id: String, email: String, displayName: String, provider: String, host: String, port: Int,
+                username: String, createdAt: Date, auth: AuthMethod = .password) {
+        self.id = id
+        self.email = email
+        self.displayName = displayName
+        self.provider = provider
+        self.host = host
+        self.port = port
+        self.username = username
+        self.createdAt = createdAt
+        self.auth = auth
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, email, displayName, provider, host, port, username, createdAt, auth }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(String.self, forKey: .id), email: try c.decode(String.self, forKey: .email),
+                  displayName: try c.decode(String.self, forKey: .displayName),
+                  provider: try c.decode(String.self, forKey: .provider), host: try c.decode(String.self, forKey: .host),
+                  port: try c.decode(Int.self, forKey: .port), username: try c.decode(String.self, forKey: .username),
+                  createdAt: try c.decode(Date.self, forKey: .createdAt),
+                  auth: try c.decodeIfPresent(AuthMethod.self, forKey: .auth) ?? .password)
+    }
 }
 
 /// What the add-account form collects; `validated()` applies data-model.md's rules.

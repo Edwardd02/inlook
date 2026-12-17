@@ -12,6 +12,23 @@ public enum MailError: Error, Sendable, Equatable {
     case diskFull(availableBytes: Int64)
     case credentialsMissing
     case invalidAccount(String)
+    /// Google no longer accepts the saved sign-in (data-model.md MailError.reauthRequired)
+    case reauthRequired(ReauthReason, detail: String = "")
+    /// The organisation's admin does not allow inlook (data-model.md MailError.blockedByAdmin)
+    case blockedByAdmin(domain: String, detail: String = "")
+    /// The user did not grant mail access on Google's consent page (data-model.md MailError.googleScopeMissing)
+    case googleScopeMissing
+    /// The sign-in did not complete (data-model.md MailError.googleSignInFailed)
+    case googleSignInFailed(String)
+
+    public enum ReauthReason: String, Sendable, Equatable {
+        /// invalid_grant: revoked, password changed, unused for a long time
+        case revoked
+        /// The saved grant came from another client ID (invalid_client / unauthorized_client)
+        case clientChanged
+        /// IMAP rejected the token even after renewing it
+        case rejectedByServer
+    }
 
     /// 发生了什么
     public var userMessage: String {
@@ -31,6 +48,10 @@ public enum MailError: Error, Sendable, Equatable {
         case .diskFull: return "磁盘空间不足，同步已暂停"
         case .credentialsMissing: return "钥匙串中找不到该账号的密码"
         case .invalidAccount(let reason): return reason
+        case .reauthRequired: return "需要重新登录 Google 账号"
+        case .blockedByAdmin(let domain, _): return "\(domain) 的管理员不允许 inlook 访问邮件"
+        case .googleScopeMissing: return "没有获得访问邮件的权限"
+        case .googleSignInFailed: return "Google 登录没有完成"
         }
     }
 
@@ -52,6 +73,26 @@ public enum MailError: Error, Sendable, Equatable {
         case .diskFull: return "请清理磁盘空间（至少留出 500 MB），空间足够后会自动继续。"
         case .credentialsMissing: return "请删除此账号后重新添加。"
         case .invalidAccount: return "请检查填写的内容后重试。"
+        case .reauthRequired(let reason, _):
+            let why = switch reason {
+            case .revoked: "你可能在 Google 账号里撤销了 inlook 的访问，或修改了密码。"
+            case .clientChanged: "inlook 的 Google 登录配置已更改。"
+            case .rejectedByServer: "Google 不再接受之前的登录。"
+            }
+            return why + "重新登录后会继续收信，已下载的邮件都在。"
+        case .blockedByAdmin:
+            return "这不是密码问题。请联系学校或公司的 IT 部门，请他们允许 inlook 访问邮件；如果他们允许应用专用密码，也可以改用应用专用密码。"
+        case .googleScopeMissing:
+            return "在 Google 授权页面上需要勾选允许访问邮件，inlook 才能收信。inlook 只会执行你明确发起的操作。"
+        case .googleSignInFailed: return "请重试；如果反复出现，请检查网络后再试。"
+        }
+    }
+
+    /// Failures that retrying on a timer cannot fix: the user has to sign in again or change something.
+    public var needsUserAction: Bool {
+        switch self {
+        case .reauthRequired, .blockedByAdmin, .googleScopeMissing, .credentialsMissing, .authenticationFailed: true
+        default: false
         }
     }
 
@@ -60,6 +101,7 @@ public enum MailError: Error, Sendable, Equatable {
         switch self {
         case .authenticationFailed(let m, _): return m.isEmpty ? nil : m
         case .cannotConnect(_, let u): return u
+        case .reauthRequired(_, let d), .blockedByAdmin(_, let d), .googleSignInFailed(let d): return d.isEmpty ? nil : d
         default: return nil
         }
     }
@@ -74,6 +116,7 @@ public enum MailError: Error, Sendable, Equatable {
             case .closed: return .connectionLost
             case .cannotConnect(let s): return .cannotConnect(host: host, underlying: s)
             case .no(let s), .bad(let s), .protocolError(let s): return .server(s)
+            case .authChallenge(_, let text): return .reauthRequired(.rejectedByServer, detail: text)
             }
         case let e as TransportError:
             switch e {
@@ -86,8 +129,19 @@ public enum MailError: Error, Sendable, Equatable {
         }
     }
 
-    /// LOGIN was refused: distinguish "IMAP is switched off" from "wrong password".
-    public static func loginRefused(_ serverMessage: String, provider: String) -> MailError {
+    /// The server says the organisation's administrator turned access off (FR-215, FR-216).
+    /// e.g. Gmail: "IMAP access is disabled for your domain. Please contact your domain administrator".
+    public static func adminBlock(_ serverMessage: String, email: String) -> MailError? {
+        let m = serverMessage.lowercased()
+        let signs = ["disabled for your domain", "domain administrator", "your administrator", "contact your admin",
+                     "admin_policy_enforced", "管理员"]
+        guard signs.contains(where: { m.contains($0) }) else { return nil }
+        return .blockedByAdmin(domain: GoogleAuthRequest.domain(of: email), detail: serverMessage)
+    }
+
+    /// LOGIN was refused: distinguish "the admin turned it off", "IMAP is switched off" and "wrong password".
+    public static func loginRefused(_ serverMessage: String, provider: String, email: String = "") -> MailError {
+        if !email.isEmpty, let blocked = adminBlock(serverMessage, email: email) { return blocked }
         let m = serverMessage.lowercased()
         let disabled = ["not enabled for imap", "imap is disabled", "imap disabled", "imap service is not open",
                         "未开启", "没有开启", "imap服务已关闭", "imap 服务已关闭", "please enable imap"]

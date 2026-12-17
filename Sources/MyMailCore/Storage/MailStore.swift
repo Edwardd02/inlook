@@ -91,10 +91,11 @@ public actor MailStore {
     public func insertAccount(_ a: Account) throws {
         do {
             try db.run("""
-                INSERT INTO account(id, email, display_name, provider, host, port, username, created_at)
-                VALUES(?,?,?,?,?,?,?,?)
+                INSERT INTO account(id, email, display_name, provider, host, port, username, created_at, auth)
+                VALUES(?,?,?,?,?,?,?,?,?)
                 """, [.text(a.id), .text(a.email), .text(a.displayName), .text(a.provider), .text(a.host),
-                      .int(Int64(a.port)), .text(a.username), .double(a.createdAt.timeIntervalSince1970)])
+                      .int(Int64(a.port)), .text(a.username), .double(a.createdAt.timeIntervalSince1970),
+                      .text(a.auth.rawValue)])
         } catch let e as DatabaseError where e.isConstraint {
             throw MailError.invalidAccount("这个邮箱已经添加过了")
         }
@@ -102,12 +103,18 @@ public actor MailStore {
 
     public func accounts() throws -> [Account] {
         var out: [Account] = []
-        try db.query("SELECT id, email, display_name, provider, host, port, username, created_at FROM account ORDER BY created_at") { r in
+        try db.query("SELECT id, email, display_name, provider, host, port, username, created_at, auth FROM account ORDER BY created_at") { r in
             out.append(Account(id: r.text(0), email: r.text(1), displayName: r.text(2), provider: r.text(3),
                                host: r.text(4), port: Int(r.int(5)), username: r.text(6),
-                               createdAt: Date(timeIntervalSince1970: r.double(7))))
+                               createdAt: Date(timeIntervalSince1970: r.double(7)),
+                               auth: AuthMethod(rawValue: r.text(8)) ?? .password))
         }
         return out
+    }
+
+    /// Changes how an account signs in (data-model.md Account.auth: password → google).
+    public func setAuth(_ auth: AuthMethod, for accountID: String) throws {
+        try db.run("UPDATE account SET auth = ? WHERE id = ?", [.text(auth.rawValue), .text(accountID)])
     }
 
     /// Removes the account and, by cascade and trigger, its folders, messages, bodies, attachments and index rows.

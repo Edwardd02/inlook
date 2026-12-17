@@ -45,10 +45,21 @@ private struct AccountsSettings: View {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(account.email).fontWeight(.medium)
-                            Text(account.host).font(.caption).foregroundStyle(.secondary)
-                            AccountStatusLine(status: model.statuses[account.id])
+                            Text("\(account.host) · \(signInMethod(account))").font(.caption).foregroundStyle(.secondary)
+                            AccountStatusLine(status: model.statuses[account.id], account: account)
                         }
                         Spacer()
+                        if model.googleSignInAvailable && account.provider == "gmail" {
+                            if account.auth == .password {
+                                Button("改用 Google 登录…") { model.signInAgain(account) }
+                                    .controlSize(.small)
+                                    .disabled(model.signingIn.contains(account.id))
+                            } else if needsSignIn(account) {
+                                Button("重新登录…") { model.signInAgain(account) }
+                                    .controlSize(.small)
+                                    .disabled(model.signingIn.contains(account.id))
+                            }
+                        }
                         Button("立即收信") { model.refresh(account.id) }
                             .controlSize(.small)
                         Button("删除…", role: .destructive) { pendingRemoval = account }
@@ -72,6 +83,17 @@ private struct AccountsSettings: View {
         } message: { account in
             Text("将移除 \(account.email) 的本地邮件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。")
         }
+    }
+
+    /// FR-224
+    private func signInMethod(_ account: Account) -> String {
+        if account.auth == .google { return "Google 登录" }
+        return Provider.find(id: account.provider)?.passwordLabel ?? "密码"
+    }
+
+    private func needsSignIn(_ account: Account) -> Bool {
+        if case .failed(let e) = model.statuses[account.id]?.state { return e.needsUserAction }
+        return false
     }
 }
 

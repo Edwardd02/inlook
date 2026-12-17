@@ -7,6 +7,8 @@ public enum IMAPError: Error, Equatable, Sendable {
     case closed
     case cannotConnect(String)
     case protocolError(String)
+    /// AUTHENTICATE XOAUTH2 was refused. `status` comes from Gmail's "+" challenge JSON (e.g. "400"), when sent.
+    case authChallenge(status: String?, text: String)
 }
 
 /// A mailbox from LIST / XLIST. `path` is the raw (modified UTF-7) name used in commands.
@@ -175,6 +177,53 @@ actor IMAPConnection {
 
     func login(username: String, password: String) async throws {
         try await command([.atom("LOGIN"), .string(username), .string(password)])
+    }
+
+    /// AUTHENTICATE XOAUTH2 with SASL-IR (research.md R205). On failure Gmail first sends a "+" challenge
+    /// carrying a base64 JSON status; the client must answer with an empty line before the tagged NO arrives.
+    /// The command line is never logged with its argument.
+    func authenticateXOAUTH2(user: String, accessToken: String) async throws {
+        guard !isClosed else { throw IMAPError.closed }
+        tagCounter += 1
+        let tag = "A\(tagCounter)"
+        let sasl = Self.xoauth2(user: user, accessToken: accessToken)
+        try await withWatchdog(defaultTimeout) { try await self.runXOAUTH2(tag: tag, sasl: sasl) }
+    }
+
+    static func xoauth2(user: String, accessToken: String) -> String {
+        Data("user=\(user)\u{1}auth=Bearer \(accessToken)\u{1}\u{1}".utf8).base64EncodedString()
+    }
+
+    private func runXOAUTH2(tag: String, sasl: String) async throws {
+        try await sendRaw(Array("\(tag) AUTHENTICATE XOAUTH2 \(sasl)\r\n".utf8))
+        logger?("C: \(tag) AUTHENTICATE XOAUTH2 ***")
+        let tagPrefix = Array((tag + " ").utf8)
+        var status: String?
+        while true {
+            let line = try await readResponse()
+            if line.starts(with: tagPrefix) {
+                let rest = String(decoding: line.dropFirst(tagPrefix.count), as: UTF8.self)
+                let upper = rest.uppercased()
+                if upper == "OK" || upper.hasPrefix("OK ") {
+                    logger?("S: \(tag) OK")
+                    absorbCapabilities(from: rest)
+                    return
+                }
+                logger?("S: \(tag) refused")
+                let word = upper.hasPrefix("NO") ? "NO" : "BAD"
+                throw IMAPError.authChallenge(status: status, text: Self.statusText(rest, word: word))
+            }
+            if line.first == UInt8(ascii: "+") {
+                let payload = String(decoding: line.dropFirst(), as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                if let data = Data(base64Encoded: payload),
+                   let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    status = (json["status"] as? String) ?? (json["status"] as? NSNumber)?.stringValue
+                }
+                try await sendRaw([13, 10])
+                continue
+            }
+            noteUntagged(line)
+        }
     }
 
     /// RFC 2971 ID. Required by 163/126 before they allow SELECT; failures are ignored.

@@ -27,10 +27,37 @@ actor SyncEngine {
     func session(for account: Account) throws -> AccountSession {
         guard !forgotten.contains(account.id) else { throw MailError.messageNotFound }
         if let s = sessions[account.id] { return s }
-        guard let password = env.credentials.password(for: account.id) else { throw MailError.credentialsMissing }
-        let s = AccountSession(account: account, password: password, env: env)
+        let credential: IMAPCredential
+        switch account.auth {
+        case .password:
+            guard let password = env.credentials.password(for: account.id) else { throw MailError.credentialsMissing }
+            credential = .password(password)
+        case .google:
+            guard env.googleGrants.grant(for: account.id) != nil else {
+                throw MailError.reauthRequired(.revoked, detail: "钥匙串中找不到 Google 登录授权")
+            }
+            credential = .google(GoogleTokenProvider(accountID: account.id, client: env.googleClient,
+                                                     grants: env.googleGrants, now: env.now))
+        }
+        let s = AccountSession(account: account, credential: credential, env: env)
         sessions[account.id] = s
         return s
+    }
+
+    /// New credentials (signed in again, or switched to Google): drop the old session so the next
+    /// connection uses them, and clear the failure the user just fixed (FR-213).
+    func resetSession(_ accountID: String) async {
+        let task = running[accountID]
+        task?.cancel()
+        await task?.value
+        await sessions.removeValue(forKey: accountID)?.closeAll()
+        setState(accountID, .idle)
+    }
+
+    /// True when the last sync failed in a way only the user can fix (MailError.needsUserAction).
+    func needsUserAction(_ accountID: String) -> Bool {
+        if case .failed(let e) = statuses[accountID]?.state { return e.needsUserAction }
+        return false
     }
 
     func forget(_ accountID: String) async {

@@ -149,6 +149,10 @@ public struct MailEnvironment: Sendable {
     public var commandTimeout: Duration
     public var interactiveIdleTimeout: Duration
     public var now: @Sendable () -> Date
+    /// Google sign-in (spec 003): token endpoint access, Keychain grants, and the configured client (nil = hidden).
+    public var http: any HTTPClient
+    public var googleGrants: any GoogleGrantStore
+    public var googleConfig: GoogleOAuthConfig?
 
     public init(transportFactory: @escaping TransportFactory,
                 credentials: any CredentialStore,
@@ -157,7 +161,10 @@ public struct MailEnvironment: Sendable {
                 fullReconcileInterval: TimeInterval = 3600,
                 commandTimeout: Duration = .seconds(60),
                 interactiveIdleTimeout: Duration = .seconds(120),
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                http: any HTTPClient = URLSessionHTTPClient(),
+                googleGrants: any GoogleGrantStore = InMemoryGoogleGrantStore(),
+                googleConfig: GoogleOAuthConfig? = nil) {
         self.transportFactory = transportFactory
         self.credentials = credentials
         self.availableDiskBytes = availableDiskBytes
@@ -166,10 +173,19 @@ public struct MailEnvironment: Sendable {
         self.commandTimeout = commandTimeout
         self.interactiveIdleTimeout = interactiveIdleTimeout
         self.now = now
+        self.http = http
+        self.googleGrants = googleGrants
+        self.googleConfig = googleConfig
     }
 
     public static func live() -> MailEnvironment {
-        MailEnvironment(transportFactory: NetworkTransport.factory, credentials: KeychainCredentialStore())
+        MailEnvironment(transportFactory: NetworkTransport.factory, credentials: KeychainCredentialStore(),
+                        googleGrants: KeychainGoogleGrantStore(), googleConfig: GoogleOAuthConfig.load())
+    }
+
+    /// The token-endpoint client for the configured Google sign-in, if any.
+    var googleClient: GoogleOAuthClient? {
+        googleConfig.map { GoogleOAuthClient(config: $0, http: http, now: now) }
     }
 
     public static let systemAvailableBytes: @Sendable (URL) -> Int64 = { url in
@@ -195,6 +211,8 @@ public actor MailService {
     nonisolated let continuation: AsyncStream<MailEvent>.Continuation
     private var pollTask: Task<Void, Never>?
     private var writeBack: Task<Void, Never>?
+    /// The last background revocation, so tests can wait for it.
+    private(set) var revocation: Task<Void, Never>?
 
     public init(directory: URL, cacheDirectory: URL? = nil, environment: MailEnvironment = .live()) throws {
         self.directory = directory
@@ -235,11 +253,94 @@ public actor MailService {
     @discardableResult
     public func addAccount(_ draft: AccountDraft, password: String, startSync: Bool = true) async throws -> Account {
         let account = try draft.validated(now: env.now())
+        try await ensureNew(account)
+        let probe = AccountSession(account: account, password: password, env: env)
+        return try await register(account, probe: probe, startSync: startSync,
+                                  save: { try self.env.credentials.setPassword(password, for: account.id) },
+                                  discard: { self.env.credentials.deletePassword(for: account.id) })
+    }
+
+    // MARK: Google sign-in (spec 003)
+
+    /// Whether this build can offer “用 Google 登录” (FR-222).
+    public nonisolated var googleSignInAvailable: Bool { env.googleConfig != nil }
+
+    /// The configured client, for the app's sign-in window.
+    public nonisolated var googleConfig: GoogleOAuthConfig? { env.googleConfig }
+
+    /// Exchanges the code from the sign-in window for a GoogleAuthorization (FR-204, FR-207).
+    public func completeGoogleSignIn(code: String, request: GoogleAuthRequest) async throws -> GoogleAuthorization {
+        guard let client = env.googleClient else { throw Self.googleNotConfigured }
+        return try await client.exchange(code: code, request: request)
+    }
+
+    /// Adds the account the user signed in to on Google's page (FR-204, FR-208).
+    public func addGoogleAccount(_ authorization: GoogleAuthorization, startSync: Bool = true) async throws -> Account {
+        guard let client = env.googleClient else { throw Self.googleNotConfigured }
+        guard GoogleOAuthClient.grants(authorization.scope, GoogleOAuthConfig.mailScope) else { throw MailError.googleScopeMissing }
+        var account = try AccountDraft(email: authorization.email, providerID: "gmail", host: "imap.gmail.com",
+                                       username: authorization.email).validated(now: env.now())
+        account.auth = .google
+        try await ensureNew(account)
+        let tokens = GoogleTokenProvider(accountID: account.id, client: client, grants: env.googleGrants,
+                                         now: env.now, initial: authorization.accessToken)
+        let probe = AccountSession(account: account, credential: .google(tokens), env: env)
+        let grant = authorization.grant(at: env.now())
+        return try await register(account, probe: probe, startSync: startSync,
+                                  save: { try self.env.googleGrants.setGrant(grant, for: account.id) },
+                                  discard: { self.env.googleGrants.deleteGrant(for: account.id) })
+    }
+
+    /// Signs an account in again (FR-213), or moves a password account to Google sign-in (FR-219).
+    /// Local mail, read state and spam senders stay; nothing is downloaded again.
+    public func reauthorize(_ accountID: String, with authorization: GoogleAuthorization) async throws {
+        guard env.googleConfig != nil else { throw Self.googleNotConfigured }
+        guard let account = await account(accountID) else { throw MailError.invalidAccount("找不到这个账号") }
+        guard Self.sameGoogleAccount(authorization.email, account.email) else {
+            throw MailError.invalidAccount("你登录的是 \(authorization.email)，不是 \(account.email)")
+        }
+        guard GoogleOAuthClient.grants(authorization.scope, GoogleOAuthConfig.mailScope) else { throw MailError.googleScopeMissing }
+        try env.googleGrants.setGrant(authorization.grant(at: env.now()), for: accountID)
+        if account.auth == .password {
+            do {
+                try await store.setAuth(.google, for: accountID)
+            } catch {
+                env.googleGrants.deleteGrant(for: accountID)
+                throw MailError.from(error, host: account.host)
+            }
+            env.credentials.deletePassword(for: accountID)
+            emit(.accountsChanged)
+        }
+        await engine.resetSession(accountID)
+        refresh(accountID)
+    }
+
+    static let googleNotConfigured = MailError.reauthRequired(.clientChanged, detail: "此版本的 inlook 没有配置 Google 登录")
+
+    /// gmail.com and googlemail.com are the same mailbox.
+    static func sameGoogleAccount(_ a: String, _ b: String) -> Bool {
+        canonicalEmail(a) == canonicalEmail(b)
+    }
+
+    static func canonicalEmail(_ email: String) -> String {
+        let e = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return e.hasSuffix("@googlemail.com") ? String(e.dropLast("googlemail.com".count)) + "gmail.com" : e
+    }
+
+    // MARK: Adding (shared)
+
+    private func ensureNew(_ account: Account) async throws {
         let existing = try await store.accounts()
-        if existing.contains(where: { $0.email.lowercased() == account.email.lowercased() && $0.host.lowercased() == account.host.lowercased() }) {
+        let email = Self.canonicalEmail(account.email)
+        if existing.contains(where: { Self.canonicalEmail($0.email) == email && $0.host.lowercased() == account.host.lowercased() }) {
             throw MailError.invalidAccount("这个邮箱已经添加过了")
         }
-        let probe = AccountSession(account: account, password: password, env: env)
+    }
+
+    /// Probe (connect, find folders, open the inbox), then store the account, its credential and folders.
+    /// Nothing is left behind when any step fails.
+    private func register(_ account: Account, probe: AccountSession, startSync: Bool,
+                          save: () throws -> Void, discard: () -> Void) async throws -> Account {
         let folders: DiscoveredFolders
         do {
             let conn = try await probe.syncConnection()
@@ -252,7 +353,7 @@ public actor MailService {
         }
         try await store.insertAccount(account)
         do {
-            try env.credentials.setPassword(password, for: account.id)
+            try save()
             try await store.upsertFolder(accountID: account.id, role: .inbox, path: folders.inbox.path, displayName: "收件箱")
             if let sent = folders.sent {
                 try await store.upsertFolder(accountID: account.id, role: .sent, path: sent.path, displayName: sent.displayName)
@@ -262,7 +363,7 @@ public actor MailService {
             }
         } catch {
             try? await store.deleteAccount(account.id)
-            env.credentials.deletePassword(for: account.id)
+            discard()
             throw MailError.from(error, host: account.host)
         }
         emit(.accountsChanged)
@@ -283,6 +384,16 @@ public actor MailService {
                         group.addTask { await self.syncNow(a.id) }
                     }
                 }
+            }
+        }
+    }
+
+    /// The timer's refresh: accounts waiting for the user (sign in again, blocked by the admin…) are left alone,
+    /// so Google is not asked again and again; ⌘R still retries them.
+    func refreshAutomatically() async {
+        await withTaskGroup(of: Void.self) { group in
+            for a in await accounts() where await !engine.needsUserAction(a.id) {
+                group.addTask { await self.syncNow(a.id) }
             }
         }
     }
@@ -538,8 +649,10 @@ public actor MailService {
 
     // MARK: Accounts (User Story 3)
 
-    /// Deletes the account's local mail, index, cached files and password. The server is not touched (FR-006).
+    /// Deletes the account's local mail, index, cached files and password. The server is not touched (FR-006);
+    /// for a Google account the sign-in is also revoked at Google, in the background and best effort (FR-221).
     public func removeAccount(_ id: String) async {
+        let grant = env.googleGrants.grant(for: id)
         await engine.forget(id)
         do {
             try await store.deleteAccount(id)
@@ -548,6 +661,10 @@ public actor MailService {
             return
         }
         env.credentials.deletePassword(for: id)
+        env.googleGrants.deleteGrant(for: id)
+        if let grant, let client = env.googleClient {
+            revocation = Task { await client.revoke(grant) }
+        }
         await purgeOrphanedCache()
         emit(.accountsChanged)
         emit(.messagesChanged(id))
@@ -561,7 +678,7 @@ public actor MailService {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard let self, !Task.isCancelled else { return }
-                await self.refresh()
+                await self.refreshAutomatically()
             }
         }
     }

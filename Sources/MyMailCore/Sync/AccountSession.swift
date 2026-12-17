@@ -19,12 +19,18 @@ actor AsyncLock {
     }
 }
 
+/// How a session signs in to IMAP (contracts/core-api.md IMAPCredential).
+enum IMAPCredential: Sendable {
+    case password(String)
+    case google(GoogleTokenProvider)
+}
+
 /// Connections for one account (research.md R9): a sync connection used serially by the sync engine,
 /// and an interactive connection (open message, attachment, read flag) that is opened on demand,
 /// serialized with a lock, and closed after being idle.
 actor AccountSession {
     let account: Account
-    private let password: String
+    private let credential: IMAPCredential
     private let env: MailEnvironment
     private var syncConn: IMAPConnection?
     private var interactiveConn: IMAPConnection?
@@ -34,13 +40,17 @@ actor AccountSession {
 
     private static let log = Logger(subsystem: "local.mymail", category: "imap")
 
-    init(account: Account, password: String, env: MailEnvironment) {
+    init(account: Account, credential: IMAPCredential, env: MailEnvironment) {
         self.account = account
-        self.password = password
+        self.credential = credential
         self.env = env
     }
 
-    /// Greeting → ID (163/126 require it before LOGIN) → LOGIN → CAPABILITY.
+    init(account: Account, password: String, env: MailEnvironment) {
+        self.init(account: account, credential: .password(password), env: env)
+    }
+
+    /// Greeting → ID (163/126 require it before LOGIN) → LOGIN or XOAUTH2 → CAPABILITY.
     func connect() async throws -> IMAPConnection {
         let host = account.host
         let conn = IMAPConnection(transport: env.transportFactory(host, account.port), defaultTimeout: env.commandTimeout) { line in
@@ -49,12 +59,17 @@ actor AccountSession {
         do {
             try await conn.open()
             try await conn.identify()
-            do {
-                try await conn.login(username: account.username, password: password)
-            } catch IMAPError.no(let text) {
-                throw MailError.loginRefused(text, provider: account.provider)
-            } catch IMAPError.bad(let text) {
-                throw MailError.loginRefused(text, provider: account.provider)
+            switch credential {
+            case .password(let password):
+                do {
+                    try await conn.login(username: account.username, password: password)
+                } catch IMAPError.no(let text) {
+                    throw MailError.loginRefused(text, provider: account.provider, email: account.email)
+                } catch IMAPError.bad(let text) {
+                    throw MailError.loginRefused(text, provider: account.provider, email: account.email)
+                }
+            case .google(let tokens):
+                try await signInWithGoogle(conn, tokens)
             }
             try await conn.refreshCapabilities()
             guard !closed else { throw CancellationError() }
@@ -62,6 +77,25 @@ actor AccountSession {
         } catch {
             await conn.close()
             throw MailError.from(error, host: host)
+        }
+    }
+
+    /// XOAUTH2 with the current token; when refused, renew once and retry; when still refused, the user must
+    /// sign in again — unless the domain's admin is the reason (research.md R205, R207).
+    private func signInWithGoogle(_ conn: IMAPConnection, _ tokens: GoogleTokenProvider) async throws {
+        let user = account.username
+        do {
+            try await conn.authenticateXOAUTH2(user: user, accessToken: try await tokens.accessToken())
+            return
+        } catch IMAPError.authChallenge(_, let text) {
+            if let blocked = MailError.adminBlock(text, email: account.email) { throw blocked }
+            await tokens.invalidate()
+        }
+        do {
+            try await conn.authenticateXOAUTH2(user: user, accessToken: try await tokens.accessToken())
+        } catch IMAPError.authChallenge(_, let text) {
+            if let blocked = MailError.adminBlock(text, email: account.email) { throw blocked }
+            throw MailError.reauthRequired(.rejectedByServer, detail: text)
         }
     }
 
