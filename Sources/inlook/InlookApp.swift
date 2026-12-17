@@ -15,7 +15,12 @@ enum MailWindowLayout {
 
 @main
 struct InlookApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
+
+    init() {
+        MenuPruner.registerDefaults()
+    }
 
     var body: some Scene {
         // Give the proportional layout its own restoration key, independent of the old fixed frame.
@@ -31,6 +36,14 @@ struct InlookApp: App {
             return WindowPlacement(.center, size: size)
         }
         .commands {
+            // 精简默认菜单：服务、帮助、侧边栏开关（其余由 MenuPruner 处理）
+            CommandGroup(replacing: .systemServices) {}
+            CommandGroup(replacing: .help) {}
+            CommandGroup(replacing: .sidebar) {}
+            // 暂不要“编辑”菜单；⌘X/C/V/A/Z 由 AppDelegate 里的 EditShortcuts 接管
+            CommandGroup(replacing: .undoRedo) {}
+            CommandGroup(replacing: .pasteboard) {}
+            CommandGroup(replacing: .textEditing) {}
             CommandGroup(replacing: .newItem) {
                 Button("添加账号…") { model.showingAddAccount = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -95,21 +108,19 @@ struct ContentView: View {
             ToolbarItem {
                 Button { model.requestMarkAllRead() } label: {
                     Label("全部标为已读", systemImage: "envelope.open")
+                        .hoverTip("全部标为已读（⇧⌘A）")
                 }
-                .help("全部标为已读（⇧⌘A）")
                 .disabled(!model.canMarkAllRead)
             }
             ToolbarItem {
                 Button {
                     model.refresh()
                 } label: {
-                    if model.isSyncing {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("收信", systemImage: "arrow.clockwise")
-                    }
+                    // 图标固定不换，收信时转动；换成 ProgressView 会让工具栏项失去标题和悬浮提示
+                    Label("收信", systemImage: "arrow.clockwise")
+                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.isSyncing)
+                        .hoverTip(model.isSyncing ? "正在收信…" : "立即收信（⌘R）")
                 }
-                .help("立即收信（⌘R）")
             }
         }
         .sheet(isPresented: $model.showingAddAccount) {
