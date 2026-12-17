@@ -29,10 +29,11 @@ public struct SelectedMailbox: Sendable, Equatable {
     public var highestModSeq: UInt64?
 }
 
-/// One argument of a command: sent verbatim (`atom`) or as a quoted string / literal (`string`).
+/// A verbatim atom, a quoted or literal string, or a file streamed as a literal.
 enum IMAPArg: Equatable {
     case atom(String)
     case string(String)
+    case file(URL)
 }
 
 /// One IMAP session over a transport. Commands run one at a time (actor isolation); each has a watchdog
@@ -121,6 +122,29 @@ actor IMAPConnection {
             switch arg {
             case .atom(let a):
                 current += Array(a.utf8)
+            case .file(let url):
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                var remaining = try file.seekToEnd()
+                try file.seek(toOffset: 0)
+                current += Array("{\(remaining)}\r\n".utf8)
+                try await sendRaw(current)
+                try await awaitContinuation(tag: tag, collecting: &untagged)
+                current.removeAll()
+                do {
+                    while remaining > 0 {
+                        let count = Int(min(remaining, 64 * 1024))
+                        guard let data = try file.read(upToCount: count), !data.isEmpty else {
+                            throw IMAPError.protocolError("邮件文件不完整")
+                        }
+                        try await sendRaw(Array(data))
+                        remaining -= UInt64(data.count)
+                    }
+                } catch {
+                    // The server would consume subsequent commands as the rest of this literal.
+                    close()
+                    throw error
+                }
             case .string(let s):
                 if Self.needsLiteral(s) {
                     let data = Array(s.utf8)
@@ -306,6 +330,10 @@ actor IMAPConnection {
 
     func storeSeen(uid: UInt32, _ seen: Bool) async throws {
         try await command("UID STORE \(uid) \(seen ? "+" : "-")FLAGS.SILENT (\\Seen)")
+    }
+
+    func appendSeen(_ file: URL, to path: String) async throws {
+        try await command([.atom("APPEND"), .string(path), .atom(#"(\Seen)"#), .file(file)])
     }
 
     /// Read flag for a whole UID set at once (“全部标为已读”, batched write-back).

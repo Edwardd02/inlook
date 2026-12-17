@@ -184,8 +184,18 @@ public struct GoogleAuthRequest: Sendable {
         self.state = state
     }
 
+    /// An external URL may come from any app or an older browser tab, including error redirects.
+    public func matchesCallback(_ callback: URL) -> Bool {
+        guard callback.absoluteString.hasPrefix(redirectURI + "?"),
+              let components = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+              components.fragment == nil else { return false }
+        let states = components.queryItems?.filter { $0.name == "state" }
+        return states?.count == 1 && states?.first?.value == state
+    }
+
     /// The authorization code from the callback; nil when the user declined (FR-206).
     public func authorizationCode(from callback: URL) throws(MailError) -> String? {
+        guard matchesCallback(callback) else { throw .googleSignInFailed("state 不一致") }
         guard let components = URLComponents(url: callback, resolvingAgainstBaseURL: false) else {
             throw .googleSignInFailed("回调地址无法解析")
         }
@@ -196,7 +206,6 @@ public struct GoogleAuthRequest: Sendable {
             if error == "access_denied" { return nil }
             throw GoogleOAuthClient.classify(error: error, description: description, domain: Self.domain(of: loginHint))
         }
-        guard query["state"] == state else { throw .googleSignInFailed("state 不一致") }
         guard let code = query["code"], !code.isEmpty else { throw .googleSignInFailed("回调中没有授权码") }
         return code
     }

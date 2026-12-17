@@ -12,6 +12,9 @@ struct SidebarView: View {
                 Label("全部收件箱", systemImage: "tray.2")
                     .badge(model.unread.total)
                     .tag(SidebarItem.allInboxes)
+                Label("草稿", systemImage: "doc.text")
+                    .badge(model.drafts.count)
+                    .tag(SidebarItem.drafts)
             }
             ForEach(model.accounts) { account in
                 Section {
@@ -48,7 +51,7 @@ struct SidebarView: View {
             Button("删除账号", role: .destructive) { model.remove(account) }
             Button("取消", role: .cancel) {}
         } message: { account in
-            Text("将移除 \(account.email) 的本地邮件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。")
+            Text("将移除 \(account.email) 的本地邮件、草稿及附件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。")
         }
         .onChange(of: model.sidebarSelection) { model.sidebarChanged() }
     }
@@ -135,12 +138,16 @@ struct AccountStatusLine: View {
                 if canSignIn, let account, let google {
                     HStack {
                         Spacer()
-                        Button(google.action) {
-                            showDetails = false
-                            model.signInAgain(account)
+                        if model.waitingForGoogleAccountID == account.id {
+                            Button("取消登录") { model.googleSignIn.cancel() }
+                        } else {
+                            Button(google.action) {
+                                showDetails = false
+                                model.signInAgain(account)
+                            }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(model.signingIn.contains(account.id))
                         }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(model.signingIn.contains(account.id))
                     }
                 }
             }

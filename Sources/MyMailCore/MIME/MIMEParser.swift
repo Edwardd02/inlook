@@ -8,6 +8,7 @@ public struct ParsedHeaders: Sendable, Equatable {
     public var cc = ""
     public var date: Date?
     public var messageID: String?
+    var replyContext = ReplyContext()
     public var contentType = "text/plain"
 }
 
@@ -85,6 +86,7 @@ public enum MIMEParser {
         p.cc = HeaderDecoding.decodeEncodedWords(h["cc"] ?? "")
         p.date = h["date"].flatMap(DateParsing.rfc2822)
         p.messageID = h["message-id"]?.trimmingCharacters(in: .whitespaces)
+        p.replyContext = ReplyContext(headers: h)
         let ct = HeaderDecoding.parseParameterized(h["content-type"] ?? "text/plain").value
         p.contentType = ct.isEmpty ? "text/plain" : ct
         return p

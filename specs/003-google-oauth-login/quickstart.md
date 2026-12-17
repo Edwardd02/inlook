@@ -16,10 +16,12 @@
 
 ```bash
 swift test
-swift test --filter "GoogleOAuth|GoogleTokenProvider|XOAuth2|GoogleAccount|Migration"
+swift test --filter "GoogleSignInTests|GoogleOAuth|GoogleTokenProvider|XOAuth2|GoogleAccount|Migration"
 ```
 
 期望：全部通过；`XOAuth2Tests` 确认日志中不出现 access token；`GoogleTokenProviderTests` 确认网络错误不会被归为“需要重新登录”。
+
+`GoogleSignInTests` 用虚构授权码模拟默认浏览器回调和系统认证窗口的后台队列回调。无关链接、旧标签页和重复回调都不能结束新登录。检查打包结果时，确认 `CFBundleURLTypes` 注册的协议名与客户端 ID 对应，勿在日志中记录授权链接。
 
 ## 手动验证（对应 spec 验收场景）
 
@@ -27,11 +29,11 @@ swift test --filter "GoogleOAuth|GoogleTokenProvider|XOAuth2|GoogleAccount|Migra
 |---|---|---|
 | 1 | 添加账号，输入个人 gmail.com 地址 | 无密码框，主按钮“用 Google 登录”（US1-1） |
 | 2 | 输入 brown.edu 地址 | 注明“由 Google 托管”，同样是“用 Google 登录”（US1-2） |
-| 3 | 点“用 Google 登录” | 系统询问是否允许使用 google.com 登录 → 打开 Google 页面，邮箱已预填（US1-3） |
+| 3 | 点“用 Google 登录” | 系统默认浏览器打开 Google 页面，邮箱已预填。授权后如询问是否打开 inlook，选择“打开”（US1-3） |
 | 4 | 在“Google 尚未验证此应用”页面点“高级 → 转到 inlook”，同意授权 | 自动回到 inlook，账号出现，收件箱 10 秒内开始出现邮件（US1-4、SC-201） |
 | 5 | 再次添加同一地址 | 提示“这个邮箱已经添加过了”（US1-7） |
 | 6 | 添加时故意在 Google 页面切换到另一个账号 | 确认框“你登录的是…，不是…”（US1-5） |
-| 7 | 添加时直接关闭登录窗口 | 回到添加窗口，无错误；学校域名下出现灰色说明（US1-6） |
+| 7 | 在 Google 拒绝授权，或关闭标签页后回 inlook 点“取消登录” | 回到添加窗口，可重试，无错误。学校域名下出现灰色说明（US1-6） |
 | 8 | 退出 inlook、重启电脑后再打开 | 照常收信，不要求登录（US2-1） |
 | 9 | 打开 myaccount.google.com → 安全性 → 第三方应用 → 删除 inlook 的访问；在 inlook 按 ⌘R | 侧边栏“需要重新登录”，邮件仍可读可搜（US2-2、US2-4、SC-204） |
 | 10 | 点“重新登录”并完成 | 同步恢复，已有邮件不重新下载（US2-3） |

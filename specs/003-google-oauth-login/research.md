@@ -2,10 +2,10 @@
 
 所有决定都以“不引入第三方依赖、不经过第三方服务器、核心逻辑可在测试里完整模拟”为前提（宪法 II、V）。
 
-## R201 登录页面：系统安全登录窗口 + 自定义回调地址
+## R201 默认浏览器和登录回调
 
-- **Decision**: 用 `AuthenticationServices` 的 `ASWebAuthenticationSession` 打开 Google 授权页面；回调使用 Google“iOS”类型客户端自带的反向客户端 ID 地址 `com.googleusercontent.apps.<ID>:/oauth2redirect`，通过 `ASWebAuthenticationSession.Callback.customScheme(_:)`（macOS 14.4+）截获。`prefersEphemeralWebBrowserSession = false`，以便沿用 Safari 中已登录的学校单点登录状态。
-- **Rationale**: Google 禁止在应用内嵌网页里登录（`disallowed_useragent`），系统登录窗口是 Apple 和 Google 都推荐的方式；它天然支持单点登录、两步验证、通行密钥（FR-202）。自定义地址的回调由系统直接交回本应用，不需要在本机开 HTTP 端口，也不需要在 Info.plist 注册 URL 类型。“iOS”类型客户端没有客户端密钥，适合安装在用户电脑上的应用。
+- 打包脚本从 Google “iOS”类型客户端 ID 推导协议名，在 Info.plist 的 `CFBundleURLTypes` 中注册。应用通过 `NSWorkspace.shared.open` 在默认浏览器里打开 Google。SwiftUI 的 `onOpenURL` 接收 `com.googleusercontent.apps.<ID>:/oauth2redirect`。仅当登录仍在进行、回调地址正确且唯一的 `state` 匹配时才处理结果，错误回调也受此限制。沿用 PKCE。
+- [Apple 系统认证窗口](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession)可能回退到 Safari。仅当程序没有注册对应协议时使用该窗口，例如直接运行 SwiftPM 可执行文件。系统可从后台队列调用完成闭包，因此用 `@Sendable` 接收回调，再切到主执行器结束对应的登录。
 - **Alternatives considered**:
   - 本机回环地址（`http://127.0.0.1:port`）+“桌面应用”类型客户端：需要在本机临时监听端口，并且 Google 会下发一个并不保密的“客户端密钥”；系统窗口无法直接截获回环地址，只能改用默认浏览器 + 本地服务器，流程更长。
   - 应用内 WKWebView：被 Google 拒绝。
@@ -84,7 +84,7 @@
 
 - **Decision**: 核心库新增 `HTTPClient` 协议（`func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)`），生产用 `URLSession.shared`（`ephemeral` 配置，不写缓存和 Cookie），测试用 `FakeGoogleAuthServer` 按脚本返回令牌接口响应。`MailEnvironment` 增加 `http` 与 `googleGrants`（凭据存储），`now` 已存在，用于判断过期。
 - **FakeIMAPServer**: 增加 `AUTHENTICATE XOAUTH2` 支持——接受一组有效 access token；无效时按 Gmail 的方式先发 `+` 挑战再回 `NO`；可配置“域名被管理员禁用 IMAP”的 `NO` 文本。
-- **登录窗口本身**（`ASWebAuthenticationSession`）放在应用层，用协议 `GoogleAuthorizing` 隔开；核心逻辑（构造地址、解析回调、换凭据、分类错误）全部在 MyMailCore 中并有单元测试。
+- 打开浏览器和接收回调放在应用层，用协议 `GoogleAuthorizing` 隔开。构造地址、校验和解析回调、换凭据、分类错误均在 MyMailCore 中并有单元测试。
 
 ## R210 用户界面
 

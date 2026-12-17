@@ -4,12 +4,12 @@ import Observation
 import MyMailCore
 
 enum SidebarItem: Hashable {
-    case allInboxes
+    case allInboxes, drafts
     case folder(String, FolderRole)
 
     var scope: Scope {
         switch self {
-        case .allInboxes: return .allInboxes
+        case .allInboxes, .drafts: return .allInboxes
         case .folder(let id, let role): return .folder(id, role)
         }
     }
@@ -36,7 +36,19 @@ final class AppModel {
     var searchText = ""
     var searchNote: String?
     private(set) var displayedQuery = ""
-    var selectedMessageID: Int64?
+    var selectedMessageID: Int64? {
+        didSet {
+            if selectedMessageID != oldValue { leaveReply() }
+        }
+    }
+    var drafts: [DraftSummary] = []
+    var editors: [UUID: ComposeModel] = [:]
+    var inlineEditor: ComposeModel?
+    var composeNotice: String?
+    var preparingReply: Int64?
+    var openComposer: ((UUID) -> Void)?
+    var draftSelection: UUID?
+    var draftRequest = 0
     var statuses: [String: SyncStatus] = [:]
     var unread = UnreadCounts()
     var storage = StorageUsage(databaseBytes: 0, cacheBytes: 0)
@@ -70,7 +82,7 @@ final class AppModel {
         let item = sidebarSelection ?? .allInboxes
         guard category == .other else { return item.scope }
         switch item {
-        case .allInboxes: return .other(nil)
+        case .allInboxes, .drafts: return .other(nil)
         case .folder(let id, .inbox): return .other(id)
         case .folder: return item.scope
         }
@@ -84,6 +96,7 @@ final class AppModel {
 
     func unreadCount(for category: MailCategory) -> Int {
         switch sidebarSelection ?? .allInboxes {
+        case .drafts: return 0
         case .allInboxes: return category == .primary ? unread.total : unread.other
         case .folder(let id, _): return (category == .primary ? unread.byAccount[id] : unread.otherByAccount[id]) ?? 0
         }
@@ -107,6 +120,7 @@ final class AppModel {
         reload()
         updateStorage()
         await loadSpamSenders()
+        await loadDrafts()
         await service.startAutoRefresh()
         await service.refresh()
         for await event in service.events {
@@ -164,7 +178,7 @@ final class AppModel {
             let page = await service.messages(in: scope, matching: query, page: PageRequest(offset: 0, limit: limit))
             let counts = await service.unreadCounts()
             if Task.isCancelled { return }
-            if let id = selectedMessageID, !page.items.contains(where: { $0.id == id }) {
+            if sidebarSelection != .drafts, let id = selectedMessageID, !page.items.contains(where: { $0.id == id }) {
                 selectedMessageID = nil
             }
             displayedQuery = query
@@ -191,6 +205,8 @@ final class AppModel {
     }
 
     func sidebarChanged() {
+        draftSelection = nil
+        if sidebarSelection == .drafts { Task { await loadDrafts() } }
         messages = []
         selectedMessageID = nil
         reload()
@@ -227,6 +243,7 @@ final class AppModel {
 
     /// Whether the current view has anything unread (disables the command otherwise).
     var canMarkAllRead: Bool {
+        if sidebarSelection == .drafts { return false }
         if case .folder(_, .sent)? = sidebarSelection { return messages.contains { !$0.seen } }
         return unreadCount(for: category) > 0 || messages.contains { !$0.seen }
     }
@@ -285,8 +302,15 @@ final class AppModel {
 
     func remove(_ account: Account) {
         Task {
+            guard await flushDrafts() else { return }
             await service?.removeAccount(account.id)
             await reloadAccounts()
+            if self.account(account.id) == nil {
+                for editor in Array(editors.values) where editor.draft.accountID == account.id {
+                    editor.finish()
+                }
+                await loadDrafts()
+            }
         }
     }
 
@@ -325,15 +349,23 @@ final class AppModel {
     // MARK: Google sign-in (spec 003)
 
     let googleSignIn = SystemGoogleSignIn()
+    private(set) var waitingForGoogleAccountID: String?
 
     /// Whether this build has a Google sign-in client (FR-222).
     var googleSignInAvailable: Bool { service?.googleSignInAvailable ?? false }
 
     /// Opens Google's page with the address filled in and exchanges the result. nil = the user closed it (FR-206).
-    func authorizeWithGoogle(hint: String) async throws -> GoogleAuthorization? {
+    func authorizeWithGoogle(hint: String, accountID: String? = nil) async throws -> GoogleAuthorization? {
+        guard !googleSignIn.isActive else { return nil }
         guard let service, let config = service.googleConfig else { throw MailError.reauthRequired(.clientChanged, detail: "此版本的 inlook 没有配置 Google 登录") }
         let request = GoogleAuthRequest(config: config, loginHint: hint)
-        guard let callback = try await googleSignIn.authorize(request),
+        let result: URL?
+        do {
+            waitingForGoogleAccountID = accountID
+            defer { waitingForGoogleAccountID = nil }
+            result = try await googleSignIn.authorize(request)
+        }
+        guard let callback = result,
               let code = try request.authorizationCode(from: callback) else { return nil }
         NSApp.activate()
         return try await service.completeGoogleSignIn(code: code, request: request)
@@ -355,7 +387,7 @@ final class AppModel {
         Task {
             defer { signingIn.remove(account.id) }
             do {
-                guard let authorization = try await authorizeWithGoogle(hint: account.email) else { return }
+                guard let authorization = try await authorizeWithGoogle(hint: account.email, accountID: account.id) else { return }
                 try await service.reauthorize(account.id, with: authorization)
                 await reloadAccounts()
             } catch let e as MailError {

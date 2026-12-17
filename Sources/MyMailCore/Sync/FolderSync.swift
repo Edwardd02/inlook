@@ -27,7 +27,7 @@ struct FolderSync: Sendable {
     let directory: URL
     let emit: @Sendable (MailEvent) -> Void
 
-    static let headerItems = "(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)])"
+    static let headerItems = "(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO TO CC SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE)])"
     static let headCount = 200
     static let textBatch = 50
     static let partialLimit = 524_288
@@ -42,7 +42,8 @@ struct FolderSync: Sendable {
         return NewMessage(uid: uid, messageID: h.messageID,
                           date: DateParsing.internalDate(f.internalDate) ?? h.date ?? Date(),
                           fromName: h.fromName, fromAddress: h.fromAddress, to: h.to, cc: h.cc, subject: h.subject,
-                          seen: f.isSeen, size: f.size ?? 0, layout: layout, contentType: h.contentType)
+                          seen: f.isSeen, size: f.size ?? 0, layout: layout, contentType: h.contentType,
+                          replyContext: f.headerFields?.isEmpty == false ? h.replyContext : nil)
     }
 
     /// Refuses to write when the disk is nearly full (FR-035).

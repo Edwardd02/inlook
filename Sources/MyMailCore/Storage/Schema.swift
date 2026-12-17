@@ -2,7 +2,7 @@ import Foundation
 
 /// Tables from data-model.md. Constraints mirror the field rules documented there.
 enum Schema {
-    static let version = 3
+    static let version = 4
 
     static func create(in db: SQLiteDatabase) throws {
         try db.execute("""
@@ -25,6 +25,7 @@ enum Schema {
             folder_id INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
             uid INTEGER NOT NULL,
             message_id TEXT,
+            reply_context TEXT,
             date REAL NOT NULL,
             from_name TEXT NOT NULL DEFAULT '',
             from_addr TEXT NOT NULL DEFAULT '',
@@ -82,8 +83,30 @@ enum Schema {
             target TEXT NOT NULL CHECK(target IN ('junk', 'inbox')));
         """)
         try migrateFolderRoles(in: db)
-        try addAuthColumn(in: db)
-        try db.execute("PRAGMA user_version = \(version)")
+        try db.transaction {
+            try addAuthColumn(in: db)
+            try addComposeStorage(in: db)
+            try db.execute("PRAGMA user_version = \(version)")
+        }
+    }
+
+    /// v3 → v4. A draft belongs only to its current sender, even if it quotes another account's mail.
+    private static func addComposeStorage(in db: SQLiteDatabase) throws {
+        if try db.scalar("SELECT COUNT(*) FROM pragma_table_info('message') WHERE name = 'reply_context'") == 0 {
+            try db.execute("ALTER TABLE message ADD COLUMN reply_context TEXT")
+        }
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS compose_draft(
+                id TEXT PRIMARY KEY NOT NULL,
+                account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK(kind IN ('new', 'reply', 'replyAll', 'forward')),
+                revision INTEGER NOT NULL CHECK(revision >= 0),
+                updated_at REAL NOT NULL,
+                payload TEXT NOT NULL,
+                submission_state TEXT NOT NULL CHECK(submission_state IN ('editable', 'submitting', 'uncertain')));
+            CREATE INDEX IF NOT EXISTS draft_updated ON compose_draft(updated_at DESC, id);
+            CREATE INDEX IF NOT EXISTS draft_account ON compose_draft(account_id);
+            """)
     }
 
     /// Folder table DDL; `roles` lists the allowed values of `role` (data-model.md Folder.role).

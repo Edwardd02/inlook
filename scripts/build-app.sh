@@ -17,8 +17,10 @@ CLIENT_ID="${INLOOK_GOOGLE_CLIENT_ID:-}"
 if [ -z "$CLIENT_ID" ] && [ -f Config/google-oauth.env ]; then
   CLIENT_ID=$(grep -E '^[[:space:]]*GOOGLE_CLIENT_ID=' Config/google-oauth.env | tail -1 | cut -d= -f2- | tr -d '[:space:]"'"'"'' || true)
 fi
-if [ -n "$CLIENT_ID" ]; then
+if [[ "$CLIENT_ID" =~ ^([0-9]+-[a-zA-Z0-9]+)\.apps\.googleusercontent\.com$ ]]; then
+  SCHEME="com.googleusercontent.apps.${BASH_REMATCH[1]}"
   /usr/libexec/PlistBuddy -c "Add :InlookGoogleClientID string $CLIENT_ID" "$APP/Contents/Info.plist"
+  plutil -insert CFBundleURLTypes -json "[{\"CFBundleURLName\":\"Google OAuth\",\"CFBundleTypeRole\":\"Editor\",\"CFBundleURLSchemes\":[\"$SCHEME\"]}]" "$APP/Contents/Info.plist"
   echo "已写入 Google 登录客户端"
 else
   echo "提示：未配置 Google 登录（Config/google-oauth.env），Gmail 将使用应用专用密码"

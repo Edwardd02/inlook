@@ -9,7 +9,7 @@ struct SchemaTests {
         try Schema.create(in: db)
         var names = Set<String>()
         try db.query("SELECT name FROM sqlite_master WHERE type = 'table'") { names.insert($0.text(0)) }
-        for t in ["account", "folder", "message", "message_body", "attachment", "fts_tri", "fts_bi"] {
+        for t in ["account", "folder", "message", "message_body", "attachment", "fts_tri", "fts_bi", "compose_draft"] {
             #expect(names.contains(t), "缺少表 \(t)")
         }
         var mode = ""

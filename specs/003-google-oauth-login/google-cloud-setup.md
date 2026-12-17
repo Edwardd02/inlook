@@ -52,7 +52,7 @@ Google Cloud 控制台的按钮文字偶尔会调整，下面以 2026 年的中�
 
 - **应用类型**：选 **iOS**（Google 的 macOS 原生应用也用这个类型；它没有“客户端密钥”，更适合装在电脑上的应用）。
 - **名称**：`inlook Mac`
-- **软件包 ID**（Bundle ID）：`local.mymail.app`
+- **软件包 ID**（Bundle ID）：`local.inlook.app`
 - 其它留空 →“创建”。
 
 创建后会显示：

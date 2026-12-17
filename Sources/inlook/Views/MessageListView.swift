@@ -139,6 +139,7 @@ struct MessageListView: View {
     private var title: String {
         let suffix = model.showsCategoryPicker && model.category == .other ? " · 其它" : ""
         switch model.sidebarSelection ?? .allInboxes {
+        case .drafts: return "草稿"
         case .allInboxes: return "全部收件箱" + suffix
         case .folder(let id, let role): return (role == .sent ? "已发送" : "收件箱") + suffix + " · " + (model.account(id)?.email ?? "")
         }

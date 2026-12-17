@@ -67,7 +67,7 @@ description: "Task list for inlook 第三轮——用 Google 账号正常登录"
 - [X] T020 [US1] 新增 `GoogleTokenProvider`（actor）：用添加时拿到的 access token 起步，按 data-model.md AccessToken.expiresAt 的 5 分钟规则调用 `GoogleOAuthClient.refresh` 续期（本故事只需成功路径），access token 只在内存（data-model.md AccessToken.value），写在 `Sources/MyMailCore/Sync/GoogleTokenProvider.swift`（依赖 T018）
 - [X] T021 [US1] `AccountSession` 改为通过 `IMAPCredential`（`.password` / `.oauth`）登录；`SyncEngine.session(for:)` 对 Google 账号从 `googleGrants` 取凭据并建 `GoogleTokenProvider`，写在 `Sources/MyMailCore/Sync/AccountSession.swift` 与 `Sources/MyMailCore/Sync/SyncEngine.swift`（依赖 T019、T020）
 - [X] T022 [US1] 实现 `MailService.addGoogleAccount(_:startSync:)` 与 `googleSignInAvailable`：以授权结果的邮箱为准查重，XOAUTH2 试连 + 文件夹发现，成功后写库（data-model.md Account.auth = google）并保存 GoogleGrant，失败回滚，写在 `Sources/MyMailCore/Service/MailService.swift`（依赖 T021，使 T016 通过）
-- [X] T023 [P] [US1] 新增 `GoogleSignIn`：`GoogleAuthorizing` 协议与基于 `ASWebAuthenticationSession`（`.customScheme`、附着当前窗口、`prefersEphemeralWebBrowserSession = false`）的实现，取消返回 nil，同一时间只允许一个流程，写在 `Sources/inlook/GoogleSignIn.swift`
+- [X] T023 [P] [US1] 新增 `GoogleSignIn`：`GoogleAuthorizing` 协议、默认浏览器回调及未注册回调协议时的系统认证窗口，取消返回 nil，同一时间只允许一个流程，写在 `Sources/inlook/GoogleSignIn.swift`
 - [X] T024 [US1] `AppModel` 新增 `googleSignInAvailable`、`signInWithGoogle(email:)`（打开登录窗口 → 换取凭据 → `addGoogleAccount`）、账号不一致时的待确认状态（“添加实际账号 / 重新登录 / 取消”），写在 `Sources/inlook/AppModel.swift`（依赖 T022、T023）
 - [X] T025 [US1] 添加账号窗口：Google 邮箱且已配置时隐藏密码框、主按钮“用 Google 登录”、说明行“将打开 Google 登录页面，inlook 不会看到你的密码”、进行中状态与取消、账号不一致确认框、学校/企业域名取消后的灰色说明、未配置时的“（此版本未配置 Google 登录）”（contracts/ui.md），写在 `Sources/inlook/Views/AddAccountView.swift`（依赖 T024）
 

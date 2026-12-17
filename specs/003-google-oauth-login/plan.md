@@ -6,7 +6,7 @@
 
 ## Summary
 
-为 Gmail 和 Google 托管的学校/企业邮箱增加“用 Google 登录”：应用层用系统安全登录窗口打开 Google 授权页（PKCE、预填邮箱），核心库换取长期凭据存入钥匙串，收信时用短期凭据以 IMAP `AUTHENTICATE XOAUTH2` 登录，到期自动续期；失效、被管理员拦截、缺少权限分别给出中文说明和“重新登录”。应用专用密码保留为备选，已有账号不受影响；客户端 ID 在构建时注入、不进仓库。详见 [research.md](./research.md)。
+为 Gmail 和 Google 托管的学校/企业邮箱增加“用 Google 登录”：打包版用系统默认浏览器打开 Google 授权页（PKCE、预填邮箱），核心库换取长期凭据存入钥匙串，收信时用短期凭据以 IMAP `AUTHENTICATE XOAUTH2` 登录，到期自动续期；失效、被管理员拦截、缺少权限分别给出中文说明和“重新登录”。应用专用密码保留为备选，已有账号不受影响；客户端 ID 在构建时注入、不进仓库。详见 [research.md](./research.md)。
 
 ## Technical Context
 
@@ -16,7 +16,7 @@
 
 **Storage**: SQLite `user_version` 2 → 3（`account.auth` 列）；Google 长期凭据存钥匙串服务 `MyMail.GoogleOAuth`；短期凭据仅内存。
 
-**Testing**: Swift Testing；新增 `FakeGoogleAuthServer`（HTTPClient 脚本桩）；FakeIMAPServer 增加 `AUTHENTICATE XOAUTH2`（含 Gmail 式 `+` 挑战）和“管理员禁用”响应；登录窗口不做自动化测试，按 quickstart 手动验证。
+**Testing**: Swift Testing；新增 `FakeGoogleAuthServer`（HTTPClient 脚本桩）；FakeIMAPServer 增加 `AUTHENTICATE XOAUTH2`（含 Gmail 式 `+` 挑战）和“管理员禁用”响应；GoogleSignInTests 模拟外部浏览器和系统认证会话回调，真实授权按 quickstart 手动验证。
 
 **Target Platform**: macOS 15+（`ASWebAuthenticationSession.Callback.customScheme` 需 14.4+）
 
@@ -85,7 +85,7 @@ Sources/MyMailCore/
     └── SyncEngine.swift            # 修改：按登录方式建会话；需要用户处理的状态不自动重试
 
 Sources/inlook/
-├── GoogleSignIn.swift              # 新增：ASWebAuthenticationSession 封装（GoogleAuthorizing）
+├── GoogleSignIn.swift              # 新增：默认浏览器回调与系统认证会话（GoogleAuthorizing）
 ├── AppModel.swift                  # 修改：signInWithGoogle、reauthorize、switchToGoogle
 └── Views/
     ├── AddAccountView.swift        # 修改：Google 主按钮、高级里的应用专用密码、账号不一致确认、拦截提示
@@ -101,7 +101,7 @@ Tests/MyMailCoreTests/
 └── Support/FakeGoogleAuthServer.swift    # 新增；FakeIMAPServer.swift 修改
 ```
 
-**Structure Decision**: 沿用 001/002 的两层结构。所有可测试的逻辑（地址构造、回调解析、令牌接口、错误分类、XOAUTH2、续期）放在 MyMailCore；应用层只保留必须依赖窗口的系统登录窗口封装和界面。
+**Structure Decision**: 沿用 001/002 的两层结构。所有可测试的逻辑（地址构造、回调解析、令牌接口、错误分类、XOAUTH2、续期）放在 MyMailCore；应用层负责浏览器跳转、回调分发和界面。
 
 ## Complexity Tracking
 

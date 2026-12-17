@@ -96,4 +96,53 @@ struct MigrationTests {
         try await store.insertAccount(a)
         #expect(try await store.accounts().first?.auth == .google)
     }
+
+    // MARK: v3 → v4
+
+    private func makeV3(at path: String) throws {
+        let db = try SQLiteDatabase(path: path)
+        try Schema.create(in: db)
+        try db.execute("""
+            DROP TABLE compose_draft;
+            ALTER TABLE message DROP COLUMN reply_context;
+            INSERT INTO account(id, email, display_name, provider, host, port, username, created_at, auth)
+              VALUES('a', 'me@gmail.com', 'Me', 'gmail', 'imap.gmail.com', 993, 'me@gmail.com', 0, 'google');
+            INSERT INTO folder(id, account_id, role, path, display_name, uid_validity, max_uid, phase)
+              VALUES(1, 'a', 'inbox', 'INBOX', '收件箱', 12, 42, 'complete');
+            INSERT INTO message(id, folder_id, uid, date, subject, message_id)
+              VALUES(7, 1, 42, 0, '保留邮件', '<42@test>');
+            INSERT INTO fts_tri(rowid, subject) VALUES(7, '保留邮件');
+            INSERT INTO pending_seen(message_id, seen) VALUES(7, 1);
+            PRAGMA user_version = 3;
+            """)
+    }
+
+    @Test func v3RetainsSyncStateMailAndIndexOnRepeatedOpen() async throws {
+        let path = makeTempDirectory().appendingPathComponent("mail.sqlite").path
+        try makeV3(at: path)
+        for _ in 0..<2 {
+            let store = try MailStore(path: path)
+            #expect(try await store.schemaVersion() == 4)
+            #expect(try await store.accounts().first?.auth == .google)
+            let folder = try #require(try await store.folder(id: 1))
+            #expect(folder.maxUID == 42 && folder.uidValidity == 12 && folder.phase == .complete)
+            #expect(try await store.rawID(folderID: 1, uid: 42) == 7)
+            let message = try #require(try await store.message(id: 7))
+            #expect(message.messageID == "<42@test>")
+            #expect(message.replyContext == nil)
+            #expect(try await store.ftsRowIDs(matching: "保留邮件") == [7])
+            #expect(try await store.rowCount("pending_seen") == 1)
+            #expect(try await store.rowCount("compose_draft") == 0)
+        }
+    }
+
+    @Test func v3MigrationFailureRollsBackSchemaAndVersion() throws {
+        let path = makeTempDirectory().appendingPathComponent("mail.sqlite").path
+        try makeV3(at: path)
+        let db = try SQLiteDatabase(path: path)
+        try db.execute("CREATE TABLE compose_draft(unrelated TEXT)")
+        #expect(throws: DatabaseError.self) { try Schema.create(in: db) }
+        #expect(try db.scalar("PRAGMA user_version") == 3)
+        #expect(try db.scalar("SELECT COUNT(*) FROM pragma_table_info('message') WHERE name = 'reply_context'") == 0)
+    }
 }

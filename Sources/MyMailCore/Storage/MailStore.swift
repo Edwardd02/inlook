@@ -37,6 +37,7 @@ public struct NewMessage: Sendable {
     /// nil when BODYSTRUCTURE could not be parsed (fallback: download the whole message).
     public var layout: MessageLayout?
     public var contentType: String
+    var replyContext: ReplyContext?
 }
 
 public struct PendingText: Sendable {
@@ -56,6 +57,8 @@ public struct StoredMessage: Sendable {
     public var cc: String
     public var bodyState: BodyState
     public var textParts: [BodyPartInfo]?
+    public var messageID: String?
+    var replyContext: ReplyContext?
 }
 
 public struct AttachmentRecord: Sendable, Equatable {
@@ -84,6 +87,8 @@ public actor MailStore {
         self.path = path
         db = try SQLiteDatabase(path: path)
         try Schema.create(in: db)
+        // An interrupted submission may already have reached the server.
+        try db.run("UPDATE compose_draft SET submission_state = 'uncertain' WHERE submission_state = 'submitting'")
     }
 
     // MARK: Accounts
@@ -119,7 +124,7 @@ public actor MailStore {
 
     /// Removes the account and, by cascade and trigger, its folders, messages, bodies, attachments and index rows.
     public func deleteAccount(_ id: String) throws {
-        _ = try db.transaction { try db.run("DELETE FROM account WHERE id = ?", [.text(id)]) }
+        _ = try deleteAccountAndDrafts(id)
     }
 
     // MARK: Folders
@@ -218,6 +223,7 @@ public actor MailStore {
                 let textParts = try m.layout.map { String(decoding: try encoder.encode($0.textParts), as: UTF8.self) }
                 if try db.scalar("SELECT COUNT(*) FROM message WHERE folder_id = ? AND uid = ?",
                                  [.int(folderID), .int(Int64(m.uid))]) > 0 { continue }
+                let context = try m.replyContext.map { try VersionedJSON.encode($0, using: encoder) }
                 // The id is a date-ordered key, so the search indexes (rowid = id) can be read newest-first.
                 var id = Self.sortKey(date: m.date, uid: m.uid)
                 var attempts = 0
@@ -225,12 +231,13 @@ public actor MailStore {
                     do {
                         try db.run("""
                             INSERT INTO message(id, folder_id, uid, message_id, date, from_name, from_addr, to_list, cc_list,
-                                subject, seen, size, has_attachments, body_state, text_parts)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                subject, seen, size, has_attachments, body_state, text_parts, reply_context)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                             """, [.int(id), .int(folderID), .int(Int64(m.uid)), .optional(m.messageID), .double(m.date.timeIntervalSince1970),
                                   .text(m.fromName), .text(m.fromAddress), .text(m.to), .text(m.cc), .text(m.subject),
                                   .int(m.seen ? 1 : 0), .int(Int64(m.size)), .int(hasAttachments ? 1 : 0),
-                                  .int(Int64(noText ? BodyState.complete.rawValue : BodyState.none.rawValue)), .optional(textParts)])
+                                  .int(Int64(noText ? BodyState.complete.rawValue : BodyState.none.rawValue)),
+                                  .optional(textParts), .optional(context)])
                         break
                     } catch let e as DatabaseError where e.isConstraint && attempts < 1024 {
                         id += 1 // another message has exactly this key
@@ -308,13 +315,14 @@ public actor MailStore {
     public func saveText(messageID: Int64, text: String?, html: String?, state: BodyState,
                          attachments: [BodyPartInfo]? = nil) throws {
         try db.transaction {
-            if let attachments {
-                try db.run("DELETE FROM attachment WHERE message_id = ?", [.int(messageID)])
-                try insertAttachments(messageID: messageID, attachments)
-                try db.run("UPDATE message SET has_attachments = ? WHERE id = ?",
-                           [.int(attachments.contains { !$0.isInline } ? 1 : 0), .int(messageID)])
-            }
-            try writeText((messageID, text, html, state))
+            try writeText((messageID, text, html, state), attachments: attachments)
+        }
+    }
+
+    func saveText(for original: StoredMessage, text: String?, html: String?, state: BodyState,
+                  attachments: [BodyPartInfo]? = nil) throws {
+        try withOriginalMessage(original) { id in
+            try writeText((id, text, html, state), attachments: attachments)
         }
     }
 
@@ -326,7 +334,13 @@ public actor MailStore {
         }
     }
 
-    private func writeText(_ u: TextUpdate) throws {
+    private func writeText(_ u: TextUpdate, attachments: [BodyPartInfo]? = nil) throws {
+        if let attachments {
+            try db.run("DELETE FROM attachment WHERE message_id = ?", [.int(u.messageID)])
+            try insertAttachments(messageID: u.messageID, attachments)
+            try db.run("UPDATE message SET has_attachments = ? WHERE id = ?",
+                       [.int(attachments.contains { !$0.isInline } ? 1 : 0), .int(u.messageID)])
+        }
         let plain: String = {
             if let t = u.text, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return t }
             return u.html.map(HTMLText.toPlainText) ?? ""
@@ -456,15 +470,38 @@ public actor MailStore {
     public func message(id: Int64) throws -> StoredMessage? {
         var out: StoredMessage?
         try db.query("""
-            SELECT \(Self.summaryColumns), m.folder_id, f.path, m.uid, m.cc_list, m.body_state, m.text_parts, f.uid_validity
+            SELECT \(Self.summaryColumns), m.folder_id, f.path, m.uid, m.cc_list, m.body_state, m.text_parts, f.uid_validity,
+                   m.message_id, m.reply_context
             FROM message m JOIN folder f ON f.id = m.folder_id WHERE m.id = ?
             """, [.int(id)]) { r in
             let parts = r.optionalText(16).flatMap { try? JSONDecoder().decode([BodyPartInfo].self, from: Data($0.utf8)) }
             out = StoredMessage(summary: summaryRow(r), folderID: r.int(11), folderPath: r.text(12), uidValidity: UInt32(truncatingIfNeeded: r.int(17)),
                                 uid: UInt32(truncatingIfNeeded: r.int(13)), to: r.text(6), cc: r.text(14),
-                                bodyState: BodyState(rawValue: Int(r.int(15))) ?? .none, textParts: parts)
+                                bodyState: BodyState(rawValue: Int(r.int(15))) ?? .none, textParts: parts,
+                                messageID: r.optionalText(18),
+                                replyContext: r.optionalText(19).flatMap { try? VersionedJSON<ReplyContext>.decode($0) })
         }
         return out
+    }
+
+    /// A mailbox reset can reuse the local row ID while a header or body fetch is in flight.
+    private func withOriginalMessage(_ message: StoredMessage, write: (Int64) throws -> Void) throws {
+        try db.transaction {
+            let matches = try db.scalar("""
+                SELECT 1 FROM message m JOIN folder f ON f.id = m.folder_id
+                WHERE m.id = ? AND m.uid = ? AND f.id = ? AND f.account_id = ? AND f.path = ? AND f.uid_validity = ?
+                """, [.int(message.summary.id), .int(Int64(message.uid)), .int(message.folderID),
+                      .text(message.summary.accountID), .text(message.folderPath), .int(Int64(message.uidValidity))])
+            guard matches == 1 else { throw MailError.messageNotFound }
+            try write(message.summary.id)
+        }
+    }
+
+    func saveReplyContext(_ context: ReplyContext, for message: StoredMessage) throws {
+        try withOriginalMessage(message) { id in
+            try db.run("UPDATE message SET reply_context = ? WHERE id = ?",
+                       [.text(try VersionedJSON.encode(context)), .int(id)])
+        }
     }
 
     public func body(messageID: Int64) throws -> (text: String?, html: String?) {

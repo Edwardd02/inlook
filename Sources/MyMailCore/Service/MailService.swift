@@ -140,6 +140,7 @@ public enum MailEvent: Sendable {
 
 /// Everything the service needs from the outside world; tests substitute fakes.
 public struct MailEnvironment: Sendable {
+    var submitter: (any MailSubmitting)?
     public var transportFactory: TransportFactory
     public var credentials: any CredentialStore
     /// Free space on the volume holding the given directory.
@@ -179,8 +180,10 @@ public struct MailEnvironment: Sendable {
     }
 
     public static func live() -> MailEnvironment {
-        MailEnvironment(transportFactory: NetworkTransport.factory, credentials: KeychainCredentialStore(),
+        var env = MailEnvironment(transportFactory: NetworkTransport.factory, credentials: KeychainCredentialStore(),
                         googleGrants: KeychainGoogleGrantStore(), googleConfig: GoogleOAuthConfig.load())
+        env.submitter = CurlSMTP()
+        return env
     }
 
     /// The token-endpoint client for the configured Google sign-in, if any.
@@ -209,6 +212,9 @@ public actor MailService {
     public nonisolated let cacheDirectory: URL
     public nonisolated let events: AsyncStream<MailEvent>
     nonisolated let continuation: AsyncStream<MailEvent>.Continuation
+    var submitting = Set<UUID>()
+    var retiredDrafts = Set<UUID>()
+    var removingAccounts = Set<String>()
     private var pollTask: Task<Void, Never>?
     private var writeBack: Task<Void, Never>?
     /// The last background revocation, so tests can wait for it.
@@ -532,7 +538,7 @@ public actor MailService {
         return remoteContent.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)) != nil
     }
 
-    private func session(for accountID: String) async throws -> AccountSession {
+    func session(for accountID: String) async throws -> AccountSession {
         guard let account = await account(accountID) else { throw MailError.messageNotFound }
         return try await engine.session(for: account)
     }
@@ -570,7 +576,7 @@ public actor MailService {
                              attachments: visible, hasRemoteContent: Self.hasRemoteContent(html), isPartial: m.bodyState == .truncated)
     }
 
-    private func completeBody(_ m: StoredMessage) async throws {
+    func completeBody(_ m: StoredMessage) async throws {
         let session = try await session(for: m.summary.accountID)
         let uid = m.uid
         if let parts = m.textParts {
@@ -580,14 +586,14 @@ public actor MailService {
             }
             guard let result else { throw MailError.messageNotFound }
             let decoded = FolderSync.decodeTextParts(parts, from: result, partial: false)
-            try await store.saveText(messageID: m.summary.id, text: decoded.text, html: decoded.html, state: .complete)
+            try await store.saveText(for: m, text: decoded.text, html: decoded.html, state: .complete)
         } else {
             let raw = try await session.withInteractive(selecting: m.folderPath, validity: m.uidValidity) { conn in
                 try await conn.fetch("\(uid)", "(UID BODY.PEEK[])", byUID: true, timeout: .seconds(600)).first { $0.uid == uid }?.section("")
             }
             guard let raw else { throw MailError.messageNotFound }
             let parsed = MIMEParser.parse(raw)
-            try await store.saveText(messageID: m.summary.id, text: parsed.text, html: parsed.rawHTML, state: .complete,
+            try await store.saveText(for: m, text: parsed.text, html: parsed.rawHTML, state: .complete,
                                      attachments: parsed.attachments.map(\.partInfo))
         }
         emit(.messagesChanged(m.summary.accountID))
@@ -598,7 +604,9 @@ public actor MailService {
         guard let a = try await store.attachment(id: id), let m = try await store.message(id: a.messageID) else {
             throw MailError.messageNotFound
         }
-        let dir = cacheDirectory.appendingPathComponent("attachments/\(id)", isDirectory: true)
+        // SQLite row IDs can be reused after expunge or a UIDVALIDITY reset.
+        let identity = "\(m.folderID)-\(m.uidValidity)-\(m.uid)"
+        let dir = attachmentCache.appendingPathComponent("\(id)/\(identity)", isDirectory: true)
         let url = dir.appendingPathComponent(Self.safeFilename(a.filename))
         if FileManager.default.fileExists(atPath: url.path) {
             try? FileManager.default.setAttributes([.modificationDate: env.now()], ofItemAtPath: url.path)
@@ -652,10 +660,13 @@ public actor MailService {
     /// Deletes the account's local mail, index, cached files and password. The server is not touched (FR-006);
     /// for a Google account the sign-in is also revoked at Google, in the background and best effort (FR-221).
     public func removeAccount(_ id: String) async {
+        guard removingAccounts.insert(id).inserted else { return }
+        defer { removingAccounts.remove(id) }
         let grant = env.googleGrants.grant(for: id)
         await engine.forget(id)
         do {
-            try await store.deleteAccount(id)
+            let removed = try await store.deleteAccountAndDrafts(id)
+            for draftID in removed { retireDraft(draftID) }
         } catch {
             await engine.restoreAfterRemovalFailure(id, error: MailError.from(error, host: ""))
             return

@@ -9,7 +9,12 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CSMTP",
+            linkerSettings: [.linkedLibrary("curl")]
+        ),
+        .target(
             name: "MyMailCore",
+            dependencies: ["CSMTP"],
             path: "Sources/MyMailCore",
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),

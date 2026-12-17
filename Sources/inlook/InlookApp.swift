@@ -17,8 +17,10 @@ enum MailWindowLayout {
 struct InlookApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
+    @Environment(\.openWindow) private var openWindow
 
     init() {
+        LegacySettings.migrate()
         MenuPruner.registerDefaults()
     }
 
@@ -30,6 +32,11 @@ struct InlookApp: App {
             }
             .environment(model)
             .frame(minWidth: 844, minHeight: 480)
+            .onAppear {
+                appDelegate.model = model
+                model.openComposer = { [openWindow] id in openWindow(id: "compose", value: id) }
+            }
+            .onOpenURL { model.googleSignIn.receive($0) }
         }
         .defaultWindowPlacement { _, context in
             let size = MailWindowLayout.initialSize(in: context.defaultDisplay.visibleRect.size)
@@ -45,6 +52,11 @@ struct InlookApp: App {
             CommandGroup(replacing: .pasteboard) {}
             CommandGroup(replacing: .textEditing) {}
             CommandGroup(replacing: .newItem) {
+                Button("写邮件") {
+                    if model.accounts.isEmpty { openWindow(id: "proportionalMailReader") }
+                    model.compose()
+                }
+                .keyboardShortcut("n")
                 Button("添加账号…") { model.showingAddAccount = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
             }
@@ -66,8 +78,16 @@ struct InlookApp: App {
             }
         }
 
+        WindowGroup("写邮件", id: "compose", for: UUID.self) { $id in
+            ComposeWindow(id: id).environment(model)
+        }
+        .defaultSize(width: 650, height: 500)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+
         Settings {
             SettingsView().environment(model)
+                .onOpenURL { model.googleSignIn.receive($0) }
         }
     }
 
@@ -86,8 +106,11 @@ struct ContentView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: columns.sidebar)
         } content: {
-            MessageListView()
-                .navigationSplitViewColumnWidth(min: 280, ideal: columns.list)
+            Group {
+                if model.sidebarSelection == .drafts { DraftListView() }
+                else { MessageListView() }
+            }
+            .navigationSplitViewColumnWidth(min: 280, ideal: columns.list)
         } detail: {
             Group {
                 if let id = model.selectedMessageID {
@@ -106,6 +129,11 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem {
+                Button { model.compose() } label: {
+                    Label("写邮件", systemImage: "square.and.pencil").hoverTip("写邮件（⌘N）")
+                }
+            }
+            ToolbarItem {
                 Button { model.requestMarkAllRead() } label: {
                     Label("全部标为已读", systemImage: "envelope.open")
                         .hoverTip("全部标为已读（⇧⌘A）")
@@ -123,6 +151,10 @@ struct ContentView: View {
                 }
             }
         }
+        .alert("邮件", isPresented: Binding(get: { model.composeNotice != nil },
+                                          set: { if !$0 { model.composeNotice = nil } })) {
+            Button("知道了") { model.composeNotice = nil }
+        } message: { Text(model.composeNotice ?? "") }
         .sheet(isPresented: $model.showingAddAccount) {
             AddAccountView()
         }

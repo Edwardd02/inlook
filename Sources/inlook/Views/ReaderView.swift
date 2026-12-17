@@ -13,10 +13,33 @@ struct ReaderView: View {
     /// data-model.md 偏好: remote images show unless the user chose to block them (FR-113).
     @AppStorage("blockRemoteImages") private var blockRemoteImages = false
 
+    private var reply: ComposeModel? {
+        guard model.selectedMessageID == messageID else { return nil }
+        return model.inlineEditor
+    }
+
     var body: some View {
+        GeometryReader { space in
+            VStack(spacing: 0) {
+                reader
+                if let reply {
+                    Divider()
+                    ComposeView(editor: reply, inline: true)
+                        .id(reply.draft.id)
+                        .frame(height: min(360, max(220, space.size.height * 0.48)))
+                }
+            }
+        }
+    }
+
+    private var reader: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let detail {
-                header(detail)
+                if reply == nil {
+                    header(detail)
+                } else {
+                    ScrollView { header(detail) }.frame(height: 62)
+                }
                 Divider()
                 if detail.isPartial {
                     HStack {
@@ -31,7 +54,7 @@ struct ReaderView: View {
                     remoteBanner
                     Divider()
                 }
-                if !detail.attachments.isEmpty {
+                if !detail.attachments.isEmpty && reply == nil {
                     attachmentList(detail.attachments)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
@@ -100,11 +123,25 @@ struct ReaderView: View {
 
     private func header(_ d: MessageDetail) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(d.summary.subject.isEmpty ? "（无主题）" : d.summary.subject)
+            HStack(alignment: .firstTextBaseline) {
+                Text(d.summary.subject.isEmpty ? "（无主题）" : d.summary.subject)
                 .font(.title2.weight(.semibold))
                 .lineLimit(3)
-                .help(d.summary.subject)
-                .textSelection(.enabled)
+                    .help(d.summary.subject)
+                    .textSelection(.enabled)
+                Spacer()
+                if model.preparingReply == messageID { ProgressView().controlSize(.small) }
+                Button("回复") { model.compose(.reply, sourceID: messageID) }
+                    .disabled(model.preparingReply != nil)
+                Menu {
+                    Button("回复全部") { model.compose(.replyAll, sourceID: messageID) }
+                    Button("转发") { model.compose(.forward, sourceID: messageID) }
+                } label: {
+                    Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
             HStack(alignment: .firstTextBaseline) {
                 Text(d.summary.fromName.isEmpty ? d.summary.fromAddress : "\(d.summary.fromName) <\(d.summary.fromAddress)>")
                     .fontWeight(.medium)

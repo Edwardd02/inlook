@@ -38,7 +38,7 @@ actor AccountSession {
     private var idleGeneration = 0
     private var closed = false
 
-    private static let log = Logger(subsystem: "local.mymail", category: "imap")
+    private static let log = Logger(subsystem: "local.inlook", category: "imap")
 
     init(account: Account, credential: IMAPCredential, env: MailEnvironment) {
         self.account = account
@@ -99,6 +99,18 @@ actor AccountSession {
         }
     }
 
+    /// SMTP uses the same short-lived access token without taking the IMAP connection lock.
+    func submissionSecret() async throws -> (value: String, oauth: Bool) {
+        guard !closed else { throw ComposeError.unavailableAccount }
+        switch credential {
+        case .password(let password): return (password, false)
+        case .google(let tokens):
+            let token = try await tokens.accessToken()
+            guard !closed else { throw ComposeError.unavailableAccount }
+            return (token, true)
+        }
+    }
+
     func syncConnection() async throws -> IMAPConnection {
         if let c = syncConn, await !c.isClosed { return c }
         let c = try await connect()
@@ -126,7 +138,7 @@ actor AccountSession {
     }
 
     /// Runs `body` on the interactive connection with `path` selected, one caller at a time.
-    func withInteractive<T: Sendable>(selecting path: String, validity: UInt32,
+    func withInteractive<T: Sendable>(selecting path: String, validity: UInt32?,
                                       _ body: @Sendable (IMAPConnection) async throws -> T) async throws -> T {
         await interactiveLock.lock()
         idleGeneration += 1
@@ -140,7 +152,7 @@ actor AccountSession {
                 interactiveConn = conn
             }
             try await ensureSelected(conn, path)
-            guard await conn.selectedValidity == validity else { throw MailError.messageNotFound }
+            if let validity, await conn.selectedValidity != validity { throw MailError.messageNotFound }
             let result = try await body(conn)
             await interactiveLock.unlock()
             scheduleIdleClose()

@@ -50,7 +50,10 @@ private struct AccountsSettings: View {
                         }
                         Spacer()
                         if model.googleSignInAvailable && account.provider == "gmail" {
-                            if account.auth == .password {
+                            if model.waitingForGoogleAccountID == account.id {
+                                Button("取消登录") { model.googleSignIn.cancel() }
+                                    .controlSize(.small)
+                            } else if account.auth == .password {
                                 Button("改用 Google 登录…") { model.signInAgain(account) }
                                     .controlSize(.small)
                                     .disabled(model.signingIn.contains(account.id))
@@ -81,7 +84,7 @@ private struct AccountsSettings: View {
             Button("删除账号", role: .destructive) { model.remove(account) }
             Button("取消", role: .cancel) {}
         } message: { account in
-            Text("将移除 \(account.email) 的本地邮件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。")
+            Text("将移除 \(account.email) 的本地邮件、草稿及附件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。")
         }
     }
 

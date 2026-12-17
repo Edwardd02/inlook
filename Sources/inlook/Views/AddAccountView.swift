@@ -52,6 +52,7 @@ struct AddAccountView: View {
                 TextField("", text: $email, prompt: Text("name@example.com"))
                     .textFieldStyle(.roundedBorder)
                     .textContentType(.emailAddress)
+                    .disabled(signingIn)
                 discoveryLine
             }
 
@@ -68,6 +69,7 @@ struct AddAccountView: View {
             DisclosureGroup("高级设置", isExpanded: $showAdvanced) {
                 if isGoogle && model.googleSignInAvailable {
                     Toggle("改用应用专用密码", isOn: $usePassword)
+                        .disabled(signingIn)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 8)
                 }
@@ -135,13 +137,16 @@ struct AddAccountView: View {
             scheduleLookup()
         }
         .onChange(of: password) { error = nil }
+        .onDisappear {
+            if signingIn && !verifying { model.googleSignIn.cancel() }
+        }
         .onChange(of: usePassword) { error = nil; cancelHint = false }
     }
 
     /// FR-201: no password field; what will happen, and a calm explanation when something went wrong.
     @ViewBuilder private var googleSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("将打开 Google 登录页面，inlook 不会看到你的密码。", systemImage: "lock.shield")
+            Label(signingIn ? "请在浏览器里完成登录。如果已关闭网页，请点“取消登录”。" : "将在默认浏览器中打开 Google，inlook 不会看到你的密码。", systemImage: "lock.shield")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

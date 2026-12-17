@@ -12,6 +12,9 @@ struct MessageSpec: Sendable {
     var fromName = "Sender"
     var fromAddress = "sender@example.com"
     var to = "user@example.com"
+    var cc: String?
+    var replyTo: String?
+    var references: String?
     var date = Date(timeIntervalSince1970: 1_765_000_000)
     var seen = false
     var text: String? = "Hello body"
@@ -288,7 +291,8 @@ final class FakeIMAPServer: @unchecked Sendable {
         var args: [IMAPValue] = []
         while let v = t.next() { args.append(v) }
         let o = options
-        let text = String(decoding: line.dropFirst(tag.count + 1), as: UTF8.self)
+        let command = line.dropFirst(tag.count + 1)
+        let text = String(decoding: name == "APPEND" ? command.prefix { $0 != 13 } : command, as: UTF8.self)
         lock.withLock { _log.append(text) }
         if o.dropOnCommand == name { return .outputThenClose([]) }
         if let m = o.dropOnMatch, text.contains(m) {
@@ -382,6 +386,10 @@ final class FakeIMAPServer: @unchecked Sendable {
         case "SEARCH":
             guard let box = s.selected else { return bad("no mailbox selected") }
             let uids: [UInt32] = lock.withLock {
+                if args.count == 3, args[0].asString?.uppercased() == "HEADER",
+                   args[1].asString?.uppercased() == "MESSAGE-ID", let mid = args[2].asString {
+                    return box.messages.filter { MIMEParser.parseHeaders($0.header).messageID == mid }.map(\.uid)
+                }
                 let all = box.messages.map(\.uid)
                 if args.count >= 2, args[0].asString?.uppercased() == "UID", let set = args[1].asString {
                     let wanted = Self.parseSet(set, max: all.last ?? 0)
@@ -390,6 +398,19 @@ final class FakeIMAPServer: @unchecked Sendable {
                 return all
             }
             return ok(["* SEARCH" + uids.map { " \($0)" }.joined()])
+        case "APPEND":
+            guard s.authenticated, args.count == 3, let path = args[0].asString,
+                  let box = lock.withLock({ mailbox(path) }), let flags = args[1].asList,
+                  case .string(let raw) = args[2],
+                  let split = Data(raw).range(of: Data("\r\n\r\n".utf8)) else { return bad("APPEND syntax") }
+            lock.withLock {
+                box.highestModSeq += 1
+                box.messages.append(Stored(uid: box.uidNext, flags: Set(flags.compactMap(\.asString)), internalDate: Date(),
+                                           modseq: box.highestModSeq, header: Array(raw[..<split.upperBound]),
+                                           raw: raw, bodyStructure: #"("X")"#, sections: [:]))
+                box.uidNext += 1
+            }
+            return ok()
         case "STORE":
             guard let box = s.selected, args.count >= 3, let set = args[0].asString, let op = args[1].asString,
                   case .list(let flags) = args[2] else { return bad("STORE syntax") }
@@ -678,6 +699,10 @@ final class FakeIMAPServer: @unchecked Sendable {
         let isLeaf: Bool
         if case .leaf = node { isLeaf = true } else { isLeaf = false }
         let r = render(node, partID: isLeaf ? "1" : "", sections: &sections)
+        var extra: [String] = []
+        if let cc = spec.cc { extra.append("Cc: \(cc)") }
+        if let replyTo = spec.replyTo { extra.append("Reply-To: \(replyTo)") }
+        if let references = spec.references { extra.append("References: \(references)") }
         let header = ([
             "From: \(encodeWord(spec.fromName)) <\(spec.fromAddress)>",
             "To: \(spec.to)",
@@ -685,7 +710,7 @@ final class FakeIMAPServer: @unchecked Sendable {
             "Date: \(rfc2822Formatter.string(from: spec.date))",
             "Message-ID: <\(uid).\(modseq)@fake.example>",
             "MIME-Version: 1.0",
-        ] + r.headers).joined(separator: "\r\n") + "\r\n\r\n"
+        ] + extra + r.headers).joined(separator: "\r\n") + "\r\n\r\n"
         let headerBytes = Array(header.utf8)
         sections["TEXT"] = Array(r.body.utf8)
         return Stored(uid: uid, flags: spec.seen ? [#"\Seen"#] : [], internalDate: spec.date, modseq: modseq,

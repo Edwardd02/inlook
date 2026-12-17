@@ -101,6 +101,17 @@ final class MenuPruner {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, !model.editors.isEmpty else { return .terminateNow }
+        Task { @MainActor in
+            let saved = await model.flushDrafts()
+            sender.reply(toApplicationShouldTerminate: saved)
+        }
+        return .terminateLater
+    }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false  // 不要“显示标签页栏”等标签页菜单项
     }

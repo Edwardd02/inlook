@@ -1,0 +1,86 @@
+import Foundation
+
+public enum ComposeKind: String, Codable, Sendable {
+    case new, reply, replyAll, forward
+    public var isReply: Bool { self == .reply || self == .replyAll }
+}
+
+public enum SubmissionState: String, Codable, Sendable {
+    case editable, submitting, uncertain
+}
+
+public struct ComposeSource: Codable, Equatable, Sendable {
+    public var id: Int64
+    public var accountID: String
+    public var folderPath: String
+    public var uidValidity: UInt32
+    public var uid: UInt32
+    public var messageID: String?
+    public var references: [String]
+}
+
+public struct DraftAttachment: Codable, Identifiable, Equatable, Sendable {
+    public enum State: String, Codable, Sendable { case preparing, ready, failed }
+    public var id = UUID()
+    public var filename: String
+    public var mimeType = "application/octet-stream"
+    public var size: Int64 = 0
+    public var state: State = .preparing
+    public var originalAttachmentID: Int64?
+}
+
+extension DraftAttachment {
+    public static func pending(_ url: URL) -> DraftAttachment { DraftAttachment(filename: url.lastPathComponent) }
+}
+
+public struct ComposeDraft: Codable, Identifiable, Equatable, Sendable {
+    public var id = UUID()
+    public var revision = 0
+    public var updatedAt = Date()
+    public var accountID: String
+    public var kind: ComposeKind
+    public var to = ""
+    public var cc = ""
+    public var bcc = ""
+    public var subject = ""
+    public var body = ""
+    public var source: ComposeSource?
+    public var attachments: [DraftAttachment] = []
+    public var missingReplyAddress = false
+    public var incompleteBody = false
+    public var submissionState: SubmissionState = .editable
+
+    public init(accountID: String, kind: ComposeKind = .new) {
+        self.accountID = accountID
+        self.kind = kind
+    }
+}
+
+public struct DraftSummary: Identifiable, Equatable, Sendable {
+    public var id: UUID
+    public var accountID: String
+    public var to: String
+    public var cc: String
+    public var subject: String
+    public var updatedAt: Date
+    public var hasAttachments: Bool
+}
+
+public enum ComposeError: Error, Equatable, LocalizedError {
+    case invalidField(String), missingAttachment(String), unavailableAccount, staleDraft, busy, saveFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidField(let field): "请检查\(field)格式"
+        case .missingAttachment(let name): "无法读取“\(name)”，请移除或重新选择"
+        case .unavailableAccount: "此账号无法发信，请切换发件人或检查登录状态"
+        case .staleDraft: "草稿已更改或已移除，请检查草稿列表"
+        case .busy: "邮件正在处理，请稍候"
+        case .saveFailed: "草稿未保存，请检查磁盘空间后重试"
+        }
+    }
+}
+
+public enum SendOutcome: Sendable, Equatable {
+    case accepted, acceptedCopyWarning, uncertain, rejected(String)
+}

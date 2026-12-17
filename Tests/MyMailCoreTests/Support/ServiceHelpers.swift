@@ -14,6 +14,7 @@ struct ServiceHarness {
          commandTimeout: Duration = .seconds(5),
          now: @escaping @Sendable () -> Date = { Date() },
          google: FakeGoogleAuthServer? = nil,
+         submitter: (any MailSubmitting)? = nil,
          googleConfig: GoogleOAuthConfig? = FakeGoogleAuthServer.config) throws {
         credentials = InMemoryCredentialStore()
         grants = InMemoryGoogleGrantStore()
@@ -27,10 +28,11 @@ struct ServiceHarness {
             if let f = byHost[host] { return f(host, port) }
             return defaultFactory(host, port)
         }
-        let env = MailEnvironment(transportFactory: factory, credentials: credentials, availableDiskBytes: disk,
+        var env = MailEnvironment(transportFactory: factory, credentials: credentials, availableDiskBytes: disk,
                                   pollInterval: .seconds(3600), fullReconcileInterval: 3600,
                                   commandTimeout: commandTimeout, interactiveIdleTimeout: .seconds(1), now: now,
                                   http: google, googleGrants: grants, googleConfig: googleConfig)
+        env.submitter = submitter
         service = try MailService(directory: directory, cacheDirectory: directory.appendingPathComponent("Cache"), environment: env)
     }
 

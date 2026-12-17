@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>CFBundleExecutable</key><string>inlook</string>
     <key>CFBundleIconFile</key><string>inlook.icns</string>
-    <key>CFBundleIdentifier</key><string>local.mymail.app</string>
+    <key>CFBundleIdentifier</key><string>local.inlook.app</string>
     <key>CFBundleName</key><string>inlook</string>
     <key>CFBundleDisplayName</key><string>inlook</string>
     <key>CFBundlePackageType</key><string>APPL</string>
