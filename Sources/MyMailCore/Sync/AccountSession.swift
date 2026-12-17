@@ -1,0 +1,159 @@
+import Foundation
+import os
+
+/// Mutual exclusion that can be held across `await` (actors alone are re-entrant).
+actor AsyncLock {
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func lock() async {
+        if !locked {
+            locked = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func unlock() {
+        if waiters.isEmpty { locked = false } else { waiters.removeFirst().resume() }
+    }
+}
+
+/// Connections for one account (research.md R9): a sync connection used serially by the sync engine,
+/// and an interactive connection (open message, attachment, read flag) that is opened on demand,
+/// serialized with a lock, and closed after being idle.
+actor AccountSession {
+    let account: Account
+    private let password: String
+    private let env: MailEnvironment
+    private var syncConn: IMAPConnection?
+    private var interactiveConn: IMAPConnection?
+    private let interactiveLock = AsyncLock()
+    private var idleGeneration = 0
+    private var closed = false
+
+    private static let log = Logger(subsystem: "local.mymail", category: "imap")
+
+    init(account: Account, password: String, env: MailEnvironment) {
+        self.account = account
+        self.password = password
+        self.env = env
+    }
+
+    /// Greeting → ID (163/126 require it before LOGIN) → LOGIN → CAPABILITY.
+    func connect() async throws -> IMAPConnection {
+        let host = account.host
+        let conn = IMAPConnection(transport: env.transportFactory(host, account.port), defaultTimeout: env.commandTimeout) { line in
+            Self.log.debug("\(host, privacy: .private) \(line, privacy: .private)")
+        }
+        do {
+            try await conn.open()
+            try await conn.identify()
+            do {
+                try await conn.login(username: account.username, password: password)
+            } catch IMAPError.no(let text) {
+                throw MailError.loginRefused(text, provider: account.provider)
+            } catch IMAPError.bad(let text) {
+                throw MailError.loginRefused(text, provider: account.provider)
+            }
+            try await conn.refreshCapabilities()
+            guard !closed else { throw CancellationError() }
+            return conn
+        } catch {
+            await conn.close()
+            throw MailError.from(error, host: host)
+        }
+    }
+
+    func syncConnection() async throws -> IMAPConnection {
+        if let c = syncConn, await !c.isClosed { return c }
+        let c = try await connect()
+        syncConn = c
+        return c
+    }
+
+    func dropSyncConnection() async {
+        if let c = syncConn { await c.close() }
+        syncConn = nil
+    }
+
+    /// SELECT, retrying once after re-sending ID when the server says “Unsafe Login” (163).
+    func select(_ conn: IMAPConnection, _ path: String, condstore: Bool = false) async throws -> SelectedMailbox {
+        do {
+            return try await conn.select(path, condstore: condstore)
+        } catch IMAPError.no(let text) where text.lowercased().contains("unsafe login") {
+            try await conn.identify()
+            return try await conn.select(path, condstore: condstore)
+        }
+    }
+
+    func ensureSelected(_ conn: IMAPConnection, _ path: String) async throws {
+        if await conn.selected != path { _ = try await select(conn, path) }
+    }
+
+    /// Runs `body` on the interactive connection with `path` selected, one caller at a time.
+    func withInteractive<T: Sendable>(selecting path: String, validity: UInt32,
+                                      _ body: @Sendable (IMAPConnection) async throws -> T) async throws -> T {
+        await interactiveLock.lock()
+        idleGeneration += 1
+        do {
+            guard !closed else { throw CancellationError() }
+            let conn: IMAPConnection
+            if let c = interactiveConn, await !c.isClosed {
+                conn = c
+            } else {
+                conn = try await connect()
+                interactiveConn = conn
+            }
+            try await ensureSelected(conn, path)
+            guard await conn.selectedValidity == validity else { throw MailError.messageNotFound }
+            let result = try await body(conn)
+            await interactiveLock.unlock()
+            scheduleIdleClose()
+            return result
+        } catch {
+            if let c = interactiveConn { await c.close(); interactiveConn = nil }
+            await interactiveLock.unlock()
+            throw MailError.from(error, host: account.host)
+        }
+    }
+
+    func sendPendingSeen(_ m: StoredMessage, store: MailStore) async throws {
+        try await withInteractive(selecting: m.folderPath, validity: m.uidValidity) { conn in
+            let id = m.summary.id
+            guard let seen = try await store.desiredSeen(id) else { return }
+            try await conn.storeSeen(uid: m.uid, seen)
+            try await store.acknowledgeSeen(id, seen)
+        }
+    }
+
+    func invalidateInteractive() async {
+        let old = interactiveConn
+        interactiveConn = nil
+        await old?.close()
+    }
+
+    private func scheduleIdleClose() {
+        idleGeneration += 1
+        let generation = idleGeneration
+        let delay = env.interactiveIdleTimeout
+        Task {
+            try? await Task.sleep(for: delay)
+            await self.closeInteractiveIfIdle(generation)
+        }
+    }
+
+    private func closeInteractiveIfIdle(_ generation: Int) async {
+        guard generation == idleGeneration, let c = interactiveConn else { return }
+        interactiveConn = nil
+        await c.logout()
+    }
+
+    func closeAll() async {
+        closed = true
+        if let c = syncConn { await c.close() }
+        if let c = interactiveConn { await c.close() }
+        syncConn = nil
+        interactiveConn = nil
+    }
+}

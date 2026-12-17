@@ -1,0 +1,129 @@
+{
+  "applemail_rfc2231.eml": {
+    "attachments": [
+      "超长的文件名.txt"
+    ],
+    "fromAddress": "meimei@icloud.com",
+    "fromName": "Han Meimei",
+    "inline": 0,
+    "subject": "长文件名测试",
+    "text": "超长文件名"
+  },
+  "big5_plain.eml": {
+    "attachments": [],
+    "fromAddress": "chan@example.com.tw",
+    "fromName": "陳大文",
+    "inline": 0,
+    "subject": "會議通知",
+    "text": "三點開會"
+  },
+  "forwarded_rfc822.eml": {
+    "attachments": [
+      "邮件.eml"
+    ],
+    "fromAddress": "fwd@example.com",
+    "fromName": "",
+    "inline": 0,
+    "subject": "转发：旧邮件",
+    "text": "见附件转发"
+  },
+  "gmail_utf8_alternative.eml": {
+    "attachments": [],
+    "fromAddress": "xiaoming@gmail.com",
+    "fromName": "王小明",
+    "html": "报销系统",
+    "inline": 0,
+    "subject": "项目周报：本周进展",
+    "text": "报销系统"
+  },
+  "latin1_qp.eml": {
+    "attachments": [],
+    "fromAddress": "rene@example.fr",
+    "fromName": "René",
+    "inline": 0,
+    "subject": "Café ouvert",
+    "text": "Le café est ouvert."
+  },
+  "lf_only.eml": {
+    "attachments": [],
+    "fromAddress": "zs@example.com",
+    "fromName": "张三",
+    "inline": 0,
+    "subject": "换行测试",
+    "text": "只有换行符"
+  },
+  "malformed.eml": {
+    "attachments": [
+      "cut.bin"
+    ],
+    "fromAddress": "broken@example.com",
+    "fromName": "",
+    "inline": 0,
+    "subject": "broken",
+    "text": "中文"
+  },
+  "nested_alternative_related.eml": {
+    "attachments": [],
+    "fromAddress": "reports@example.com",
+    "fromName": "",
+    "html": "data:image/gif;base64",
+    "inline": 1,
+    "subject": "销售日报",
+    "text": "销售图表"
+  },
+  "netease163_gb2312_qp.eml": {
+    "attachments": [],
+    "fromAddress": "zhangwei@163.com",
+    "fromName": "张伟",
+    "html": "下周一前提交预算",
+    "inline": 0,
+    "subject": "会议纪要（第三次）",
+    "text": "下周一前提交预算"
+  },
+  "no_subject.eml": {
+    "attachments": [],
+    "fromAddress": "bare@example.com",
+    "fromName": "",
+    "inline": 0,
+    "subject": "",
+    "text": "hello"
+  },
+  "outlook_related_inline.eml": {
+    "attachments": [
+      "年度报告.xlsx"
+    ],
+    "fromAddress": "liuyang@contoso.com",
+    "fromName": "刘洋",
+    "html": "data:image/png;base64",
+    "inline": 1,
+    "subject": "年度总结",
+    "text": "请见年度总结"
+  },
+  "qq_gbk_mixed.eml": {
+    "attachments": [
+      "发票.pdf"
+    ],
+    "fromAddress": "lilei@qq.com",
+    "fromName": "李雷",
+    "html": "请查收附件",
+    "inline": 0,
+    "subject": "发票已开具，请查收",
+    "text": "请查收附件"
+  },
+  "raw8bit_gbk_header.eml": {
+    "attachments": [],
+    "fromAddress": "zhao@example.cn",
+    "fromName": "赵六",
+    "inline": 0,
+    "subject": "周末聚会",
+    "text": "七点见"
+  },
+  "utf8_8bit.eml": {
+    "attachments": [],
+    "fromAddress": "raw@example.com",
+    "fromName": "原始",
+    "inline": 0,
+    "subject": "原始UTF8标题",
+    "text": "直接发送的中文正文"
+  }
+}

@@ -1,0 +1,28 @@
+From: reports@example.com
+To: me@example.com
+Subject: =?utf-8?B?6ZSA5ZSu5pel5oql?=
+Date: Sun, 6 Dec 2026 06:00:00 +0000
+Content-Type: multipart/alternative; boundary=alt
+
+--alt
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+6ZSA5ZSu5Zu+6KGo
+--alt
+Content-Type: multipart/related; boundary=rel
+
+--rel
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: base64
+
+PHA+6ZSA5ZSu5Zu+6KGoPC9wPjxpbWcgc3JjPSJjaWQ6Y2hhcnRAbG9jYWwiPg==
+--rel
+Content-Type: image/gif
+Content-ID: <chart@local>
+Content-Transfer-Encoding: base64
+
+R0lGODlhAQABAA==
+--rel--
+
+--alt--

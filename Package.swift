@@ -1,0 +1,30 @@
+// swift-tools-version:6.0
+import PackageDescription
+
+let package = Package(
+    name: "inlook",
+    platforms: [.macOS(.v15)],
+    products: [
+        .executable(name: "inlook", targets: ["inlook"]),
+    ],
+    targets: [
+        .target(
+            name: "MyMailCore",
+            path: "Sources/MyMailCore",
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .executableTarget(
+            name: "inlook",
+            dependencies: ["MyMailCore"],
+            path: "Sources/inlook"
+        ),
+        .testTarget(name: "InlookTests", dependencies: ["inlook"]),
+        .testTarget(
+            name: "MyMailCoreTests",
+            dependencies: ["MyMailCore"],
+            path: "Tests/MyMailCoreTests",
+            resources: [.copy("Fixtures")]
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)

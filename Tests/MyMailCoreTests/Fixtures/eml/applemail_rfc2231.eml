@@ -1,0 +1,26 @@
+From: Han Meimei <meimei@icloud.com>
+Content-Type: multipart/mixed;
+	boundary="Apple-Mail=_1"
+Mime-Version: 1.0 (Mac OS X Mail 16.0)
+Subject: =?utf-8?B?6ZW/5paH5Lu25ZCN5rWL6K+V?=
+Date: Thu, 10 Dec 2026 08:00:00 +0800
+To: me@example.com
+
+--Apple-Mail=_1
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain;
+	charset=utf-8
+
+=E9=99=84=E4=BB=B6=E6=98=AF=E8=B6=85=E9=95=BF=E6=96=87=E4=BB=B6=E5=90=8D=E7=
+=9A=84=E6=96=87=E6=9C=AC=E3=80=82
+--Apple-Mail=_1
+Content-Disposition: attachment;
+	filename*0*=utf-8''%E8%B6%85%E9%95%BF%E7%9A%84;
+	filename*1*=%E6%96%87%E4%BB%B6%E5%90%8D.txt
+Content-Type: text/plain;
+	x-unix-mode=0644;
+	name*=utf-8''%E8%B6%85%E9%95%BF%E7%9A%84%E6%96%87%E4%BB%B6%E5%90%8D.txt
+Content-Transfer-Encoding: base64
+
+5paH5Lu25YaF5a65
+--Apple-Mail=_1--

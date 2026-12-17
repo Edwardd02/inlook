@@ -1,50 +1,89 @@
-# [PROJECT_NAME] Constitution
-<!-- Example: Spec Constitution, TaskFlow Constitution, etc. -->
+<!--
+Sync Impact Report
+- Version change: (template) → 1.0.0
+- Modified principles: 全部为首次定义
+  - [PRINCIPLE_1_NAME] → I. 快就是功能
+  - [PRINCIPLE_2_NAME] → II. 本地优先，隐私默认
+  - [PRINCIPLE_3_NAME] → III. 专注少而精
+  - [PRINCIPLE_4_NAME] → IV. 状态透明，绝不静默失败
+  - [PRINCIPLE_5_NAME] → V. 核心逻辑测试先行
+- Added sections: 技术约束；开发流程与质量关卡
+- Removed sections: 无
+- Templates checked: plan-template.md（Constitution Check 在运行时读取本文件，无需修改）、
+  spec-template.md、tasks-template.md —— 均无需改动
+- Deferred TODOs: 无
+-->
+
+# inlook Constitution
 
 ## Core Principles
 
-### [PRINCIPLE_1_NAME]
-<!-- Example: I. Library-First -->
-[PRINCIPLE_1_DESCRIPTION]
-<!-- Example: Every feature starts as a standalone library; Libraries must be self-contained, independently testable, documented; Clear purpose required - no organizational-only libraries -->
+### I. 快就是功能
 
-### [PRINCIPLE_2_NAME]
-<!-- Example: II. CLI Interface -->
-[PRINCIPLE_2_DESCRIPTION]
-<!-- Example: Every library exposes functionality via CLI; Text in/out protocol: stdin/args → stdout, errors → stderr; Support JSON + human-readable formats -->
+Outlook 最被吐槽的是慢：启动慢、点击有延迟、搜索要等几分钟。inlook 必须把速度当成首要功能。
 
-### [PRINCIPLE_3_NAME]
-<!-- Example: III. Test-First (NON-NEGOTIABLE) -->
-[PRINCIPLE_3_DESCRIPTION]
-<!-- Example: TDD mandatory: Tests written → User approved → Tests fail → Then implement; Red-Green-Refactor cycle strictly enforced -->
+- 打开应用后，已缓存的邮件必须在 2 秒内可浏览。
+- 在本地已有 10 万封邮件的情况下，搜索结果必须在 300 毫秒内出现，并且边输入边更新。
+- 任何网络操作都不得阻塞界面；网络慢或断开时，已缓存的邮件依然可以阅读和搜索。
+- 性能目标写进验收标准，回归即视为缺陷。
 
-### [PRINCIPLE_4_NAME]
-<!-- Example: IV. Integration Testing -->
-[PRINCIPLE_4_DESCRIPTION]
-<!-- Example: Focus areas requiring integration tests: New library contract tests, Contract changes, Inter-service communication, Shared schemas -->
+理由：用户的诉求只是“查个邮件”，等待本身就是最大的使用障碍。
 
-### [PRINCIPLE_5_NAME]
-<!-- Example: V. Observability, VI. Versioning & Breaking Changes, VII. Simplicity -->
-[PRINCIPLE_5_DESCRIPTION]
-<!-- Example: Text I/O ensures debuggability; Structured logging required; Or: MAJOR.MINOR.BUILD format; Or: Start simple, YAGNI principles -->
+### II. 本地优先，隐私默认
 
-## [SECTION_2_NAME]
-<!-- Example: Additional Constraints, Security Requirements, Performance Standards, etc. -->
+- 应用必须直连用户自己的邮件服务器，不得经过任何第三方中转服务器。
+- 不得收集遥测、不得内置广告、不得上传用户数据。
+- 密码和授权码只能存放在 macOS 钥匙串中，不得以明文写入文件或日志。
+- 邮件中的远程图片和外部资源默认必须阻止（防止追踪），由用户逐封选择加载；邮件中的脚本永远不得执行。
 
-[SECTION_2_CONTENT]
-<!-- Example: Technology stack requirements, compliance standards, deployment policies, etc. -->
+理由：调研显示，用户反感广告、反感邮件被厂商服务器中转；邮件是最私密的数据之一。
 
-## [SECTION_3_NAME]
-<!-- Example: Development Workflow, Review Process, Quality Gates, etc. -->
+### III. 专注少而精
 
-[SECTION_3_CONTENT]
-<!-- Example: Code review requirements, testing gates, deployment approval process, etc. -->
+- 第一版只解决“收邮件、看邮件、找邮件”。写信、日历、插件系统等不在第一版范围内。
+- 每个功能必须能追溯到《01-Outlook痛点调研.md》中的痛点或用户的明确要求；追溯不到的不做。
+- 不做强推的界面改版、不做“重点/其他”这类不透明的自动分类、不做任何暗黑模式设计。
+- 优先使用平台自带能力；引入第三方依赖必须在计划中说明必要性。
+
+理由：Outlook 难用的一大原因是臃肿。少即是多，YAGNI。
+
+### IV. 状态透明，绝不静默失败
+
+- 每个账号的同步状态（同步中、上次成功时间、失败原因）必须在界面上随时可见。
+- 错误信息必须用中文说清楚“发生了什么、用户该怎么做”，例如提示需要使用授权码或应用专用密码。
+- 不得在用户不知情时修改服务器上的邮件；唯一的自动修改是打开邮件时标记为已读，且必须能撤销（标为未读）。
+- 不得丢失数据：服务器上已删除的邮件才可以从本地缓存中移除。
+
+理由：调研中“同步停止却没有提示”“账号被清空”“搜不到又不知道原因”都是信任杀手。
+
+### V. 核心逻辑测试先行（不可协商）
+
+- IMAP 协议解析、MIME 解码（含 GBK/GB18030、RFC 2047、RFC 2231 等中文常见编码）、本地存储与搜索，必须先写自动化测试，再写实现。
+- 测试必须使用贴近真实世界的邮件样本（包括 Gmail、QQ、163 发出的邮件格式）。
+- 界面部分以规格中的验收场景做手动验收，每个用户故事必须可以独立演示。
+
+理由：中文邮件的编码问题和协议边界情况最容易出错，也最难手动发现。
+
+## 技术约束
+
+- 形态：macOS 原生桌面应用，使用 Swift 和 SwiftUI 构建，最低支持 macOS 15。
+- 协议：第一版通过标准 IMAP（TLS）读取邮件，优先保证 Gmail（应用专用密码）以及通用 IMAP 邮箱（QQ、163、126、iCloud 等授权码方式）可用；OAuth 登录在后续版本考虑。
+- 存储：邮件缓存与全文索引保存在本机（用户的 Application Support 目录），必须支持中文和子串搜索。
+- 体积：应用和缓存应尽量节省磁盘空间，缓存大小必须可控，不得无限增长。
+- 界面文字使用简体中文。
+
+## 开发流程与质量关卡
+
+- 遵循 Spec Kit 流程：constitution → specify →（clarify）→ plan → tasks → implement；每个阶段的产出由用户审阅后再进入下一阶段。
+- 规格按用户故事划分优先级（P1、P2、P3），每个故事必须能独立实现、独立测试、独立演示。
+- 合并或交付前必须满足：全部自动化测试通过；`swift build` 无错误；对应用户故事的验收场景手动验证通过。
+- 计划阶段必须执行“Constitution Check”，任何违反本文件的设计都必须在计划中写明理由，否则不得进入实现。
 
 ## Governance
-<!-- Example: Constitution supersedes all other practices; Amendments require documentation, approval, migration plan -->
 
-[GOVERNANCE_RULES]
-<!-- Example: All PRs/reviews must verify compliance; Complexity must be justified; Use [GUIDANCE_FILE] for runtime development guidance -->
+- 本文件高于其他所有开发约定；与其冲突的规格、计划或任务必须修改。
+- 修订须经项目负责人（用户）同意，并在文件顶部的 Sync Impact Report 中记录变更。
+- 版本遵循语义化版本：删除或重新定义原则为 MAJOR；新增原则或实质扩展为 MINOR；措辞澄清为 PATCH。
+- 每次进入 plan 和 implement 阶段前，都要核对本文件的合规性。
 
-**Version**: [CONSTITUTION_VERSION] | **Ratified**: [RATIFICATION_DATE] | **Last Amended**: [LAST_AMENDED_DATE]
-<!-- Example: Version: 2.1.1 | Ratified: 2025-06-13 | Last Amended: 2025-07-16 -->
+**Version**: 1.0.0 | **Ratified**: 2026-12-16 | **Last Amended**: 2026-12-16

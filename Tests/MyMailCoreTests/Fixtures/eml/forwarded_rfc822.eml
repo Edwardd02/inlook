@@ -1,0 +1,20 @@
+From: fwd@example.com
+Subject: =?utf-8?B?6L2s5Y+R77ya5pen6YKu5Lu2?=
+Content-Type: multipart/mixed; boundary=fwd
+
+--fwd
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+6KeB6ZmE5Lu26L2s5Y+R
+--fwd
+Content-Type: message/rfc822
+Content-Disposition: attachment
+
+From: inner@example.com
+Subject: Inner
+Content-Type: text/plain
+
+inner body
+
+--fwd--

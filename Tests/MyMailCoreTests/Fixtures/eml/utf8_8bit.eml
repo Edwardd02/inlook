@@ -1,0 +1,6 @@
+From: =?UTF-8?Q?=E5=8E=9F=E5=A7=8B?= <raw@example.com>
+Subject: 原始UTF8标题
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+直接发送的中文正文。

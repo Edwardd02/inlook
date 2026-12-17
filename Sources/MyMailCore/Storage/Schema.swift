@@ -1,0 +1,92 @@
+import Foundation
+
+/// Tables from data-model.md. Constraints mirror the field rules documented there.
+enum Schema {
+    static let version = 1
+
+    static func create(in db: SQLiteDatabase) throws {
+        try db.execute("""
+        CREATE TABLE IF NOT EXISTS account(
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
+            username TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            UNIQUE(email, host));
+
+        CREATE TABLE IF NOT EXISTS folder(
+            id INTEGER PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK(role IN ('inbox', 'sent')),
+            path TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            uid_validity INTEGER NOT NULL DEFAULT 0,
+            uid_next INTEGER NOT NULL DEFAULT 0,
+            highest_modseq INTEGER,
+            max_uid INTEGER NOT NULL DEFAULT 0,
+            oldest_synced_uid INTEGER,
+            server_count INTEGER NOT NULL DEFAULT 0,
+            phase TEXT NOT NULL DEFAULT 'new' CHECK(phase IN ('new', 'backfilling', 'complete')),
+            last_full_reconcile REAL,
+            UNIQUE(account_id, role));
+
+        CREATE TABLE IF NOT EXISTS message(
+            id INTEGER PRIMARY KEY,
+            folder_id INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
+            uid INTEGER NOT NULL,
+            message_id TEXT,
+            date REAL NOT NULL,
+            from_name TEXT NOT NULL DEFAULT '',
+            from_addr TEXT NOT NULL DEFAULT '',
+            to_list TEXT NOT NULL DEFAULT '',
+            cc_list TEXT NOT NULL DEFAULT '',
+            subject TEXT NOT NULL DEFAULT '',
+            snippet TEXT NOT NULL DEFAULT '',
+            seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0, 1)),
+            size INTEGER NOT NULL DEFAULT 0,
+            has_attachments INTEGER NOT NULL DEFAULT 0 CHECK(has_attachments IN (0, 1)),
+            body_state INTEGER NOT NULL DEFAULT 0 CHECK(body_state BETWEEN 0 AND 3),
+            text_parts TEXT,
+            UNIQUE(folder_id, uid));
+        CREATE INDEX IF NOT EXISTS message_folder_date ON message(folder_id, date DESC);
+        CREATE INDEX IF NOT EXISTS message_date ON message(date DESC);
+        CREATE INDEX IF NOT EXISTS message_pending ON message(folder_id, uid DESC) WHERE body_state = 0;
+
+        CREATE TABLE IF NOT EXISTS pending_seen(
+            message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+            seen INTEGER NOT NULL CHECK(seen IN (0, 1)));
+
+        CREATE TABLE IF NOT EXISTS message_body(
+            message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+            text_z BLOB,
+            html_z BLOB);
+
+        CREATE TABLE IF NOT EXISTS attachment(
+            id INTEGER PRIMARY KEY,
+            message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+            part_id TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
+            encoding TEXT NOT NULL DEFAULT '7bit',
+            content_id TEXT,
+            is_inline INTEGER NOT NULL DEFAULT 0 CHECK(is_inline IN (0, 1)));
+        CREATE INDEX IF NOT EXISTS attachment_message ON attachment(message_id);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS fts_tri USING fts5(
+            subject, people, body, attachments, tokenize='trigram', content='', contentless_delete=1);
+        CREATE VIRTUAL TABLE IF NOT EXISTS fts_bi USING fts5(
+            tokens, tokenize='unicode61', content='', contentless_delete=1);
+
+        CREATE TRIGGER IF NOT EXISTS message_index_cleanup AFTER DELETE ON message BEGIN
+            DELETE FROM fts_tri WHERE rowid = old.id;
+            DELETE FROM fts_bi WHERE rowid = old.id;
+        END;
+
+        PRAGMA user_version = \(version);
+        """)
+    }
+}

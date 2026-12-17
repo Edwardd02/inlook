@@ -1,0 +1,102 @@
+import SwiftUI
+import MyMailCore
+
+/// Initial dimensions in macOS points. The native split view owns subsequent divider changes.
+enum MailWindowLayout {
+    static func initialSize(in available: CGSize) -> CGSize {
+        CGSize(width: min(available.width, max(960, (available.width * 0.85).rounded())),
+               height: min(available.height, max(600, (available.height * 0.90).rounded())))
+    }
+
+    static func columns(for width: CGFloat) -> (sidebar: CGFloat, list: CGFloat) {
+        (max(200, (width * 0.15875).rounded()), max(280, (width * 0.18875).rounded()))
+    }
+}
+
+@main
+struct InlookApp: App {
+    @State private var model = AppModel()
+
+    var body: some Scene {
+        // Give the proportional layout its own restoration key, independent of the old fixed frame.
+        Window("inlook", id: "proportionalMailReader") {
+            GeometryReader { geometry in
+                ContentView(columns: MailWindowLayout.columns(for: geometry.size.width))
+            }
+            .environment(model)
+            .frame(minWidth: 844, minHeight: 480)
+        }
+        .defaultWindowPlacement { _, context in
+            let size = MailWindowLayout.initialSize(in: context.defaultDisplay.visibleRect.size)
+            return WindowPlacement(.center, size: size)
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("添加账号…") { model.showingAddAccount = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            CommandMenu("邮件") {
+                Button("搜索邮件") { model.searchFocusRequest += 1 }
+                    .keyboardShortcut("f")
+                    .disabled(model.showingAddAccount)
+                Button("立即收信") { model.refresh() }
+                    .keyboardShortcut("r")
+            }
+        }
+    }
+}
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+    let columns: (sidebar: CGFloat, list: CGFloat)
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 200, ideal: columns.sidebar)
+        } content: {
+            MessageListView()
+                .navigationSplitViewColumnWidth(min: 280, ideal: columns.list)
+        } detail: {
+            Group {
+                if let id = model.selectedMessageID {
+                    ReaderView(messageID: id).id(id)
+                } else {
+                    ContentUnavailableView("选择一封邮件阅读", systemImage: "envelope.open")
+                }
+            }
+            .frame(minWidth: 360)
+        }
+        .onKeyPress("/") {
+            guard !model.showingAddAccount,
+                  !(NSApp.keyWindow?.firstResponder is NSTextView) else { return .ignored }
+            model.searchFocusRequest += 1
+            return .handled
+        }
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    model.refresh()
+                } label: {
+                    if model.isSyncing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("收信", systemImage: "arrow.clockwise")
+                    }
+                }
+                .help("立即收信（⌘R）")
+            }
+        }
+        .sheet(isPresented: $model.showingAddAccount) {
+            AddAccountView()
+        }
+        .overlay {
+            if let error = model.startupError {
+                ContentUnavailableView("无法启动", systemImage: "exclamationmark.triangle", description: Text(error))
+                    .background(.background)
+            }
+        }
+        .task { await model.start() }
+    }
+}

@@ -5,3 +5,11 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 .swiftpm/
+Packages/
+*.swp
+*.tmp
+.vscode/
+.idea/
+Thumbs.db
+
+/generated_images/

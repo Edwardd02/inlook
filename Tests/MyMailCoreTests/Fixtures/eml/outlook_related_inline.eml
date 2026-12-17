@@ -1,0 +1,50 @@
+From: =?gb2312?B?wfXR8w==?= <liuyang@contoso.com>
+To: me@example.com
+Subject: =?gb2312?B?xOq2yNfcveE=?=
+Date: Fri, 11 Dec 2026 18:22:01 +0000
+Message-ID: <SG2PR01MB1234@outlook.com>
+Content-Type: multipart/mixed;
+	boundary="_004_mixed_"
+MIME-Version: 1.0
+
+--_004_mixed_
+Content-Type: multipart/related;
+	boundary="_003_related_";
+	type="multipart/alternative"
+
+--_003_related_
+Content-Type: multipart/alternative;
+	boundary="_000_alt_"
+
+--_000_alt_
+Content-Type: text/plain; charset="gb2312"
+Content-Transfer-Encoding: base64
+
+x+u8+8TqtsjX3L3hoaM=
+--_000_alt_
+Content-Type: text/html; charset="gb2312"
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGJvZHk+PHA+x+u8+8TqtsjX3L3hoaM8L3A+PGltZyBzcmM9ImNpZDppbWFnZTAwMS5w
+bmdAMDFEQjRGM0EuMTIzNDU2NzAiPjwvYm9keT48L2h0bWw+
+--_000_alt_--
+
+--_003_related_
+Content-Type: image/png; name="image001.png"
+Content-Description: image001.png
+Content-Disposition: inline; filename="image001.png"; size=16
+Content-ID: <image001.png@01DB4F3A.12345670>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUg==
+--_003_related_--
+
+--_004_mixed_
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;
+	name*=utf-8''%E5%B9%B4%E5%BA%A6%E6%8A%A5%E5%91%8A.xlsx
+Content-Disposition: attachment;
+	filename*=utf-8''%E5%B9%B4%E5%BA%A6%E6%8A%A5%E5%91%8A.xlsx
+Content-Transfer-Encoding: base64
+
+UEsgZmFrZSB4bHN4
+--_004_mixed_--

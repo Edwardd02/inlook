@@ -1,0 +1,14 @@
+From: broken@example.com
+Subject: broken
+Content-Type: multipart/mixed; boundary=zzz
+
+--zzz
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+5Lit5paH!!@@
+--zzz
+Content-Type: application/octet-stream; name=cut.bin
+Content-Transfer-Encoding: base64
+
+AAAA
