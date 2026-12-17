@@ -12,6 +12,7 @@ actor SyncEngine {
     private var initialized: Set<String> = []
     private var forgotten: Set<String> = []
     private var wantsNewMail: Set<String> = []
+    private var junkChecked: Set<String> = []
     private(set) var statuses: [String: SyncStatus] = [:]
 
     init(store: MailStore, env: MailEnvironment, directory: URL, emit: @escaping @Sendable (MailEvent) -> Void) {
@@ -103,7 +104,17 @@ actor SyncEngine {
             let fs = FolderSync(account: account, session: session, store: store, env: env, directory: directory, emit: emit)
             try fs.checkDisk()
             let conn = try await session.syncConnection()
-            var folders = try await store.folders(accountID: id)
+            var all = try await store.folders(accountID: id)
+            // Accounts added before 002 have no junk folder yet: look for it once (FR-106).
+            if !all.contains(where: { $0.role == .junk }), !junkChecked.contains(id) {
+                junkChecked.insert(id)
+                if let j = try await FolderDiscovery.discover(using: conn).junk {
+                    all.append(try await store.upsertFolder(accountID: id, role: .junk, path: j.path, displayName: j.displayName))
+                }
+            }
+            // Primary mail first; the junk folder follows silently at the end (FR-107).
+            var folders = all.filter { $0.role != .junk }
+            let junk = all.first { $0.role == .junk }
 
             setState(id, .syncing("检查新邮件…"))
             wantsNewMail.remove(id)
@@ -117,11 +128,7 @@ actor SyncEngine {
                     try await updateExisting(&f, box, conn, fs)
                 }
                 // Replay offline toggles only after validating the mailbox generation and deletions.
-                for messageID in try await store.pendingSeen(folderID: f.id) {
-                    if let message = try await store.message(id: messageID) {
-                        try await session.sendPendingSeen(message, store: store)
-                    }
-                }
+                try await session.sendPendingSeen(folder: f, store: store)
                 folders[i] = f
                 try await reportProgress(f)
             }
@@ -139,6 +146,8 @@ actor SyncEngine {
             }
 
             try await continueSync(&folders, conn, fs)
+            try await replayMoves(id, session, folders + (junk.map { [$0] } ?? []))
+            if var j = junk { try await syncJunk(&j, conn, fs, session) }
 
             setState(id, .idle, success: true)
         } catch is CancellationError {
@@ -148,6 +157,43 @@ actor SyncEngine {
             if let s = sessions[id] { await s.dropSyncConnection() }
             if case .diskFull = e { setState(id, .paused(e)) } else { setState(id, .failed(e)) }
         }
+    }
+
+    /// The junk folder: newest 200 only, no history backfill, no status text of its own (research.md R102).
+    private func syncJunk(_ junk: inout FolderState, _ conn: IMAPConnection, _ fs: FolderSync, _ session: AccountSession) async throws {
+        var (f, box) = try await fs.open(junk, conn)
+        if f.phase == .new {
+            try await fs.syncHead(&f, box, conn)
+            if f.phase != .complete {
+                f.phase = .complete
+                try await store.saveFolderState(f)
+            }
+        } else {
+            try await updateExisting(&f, box, conn, fs)
+        }
+        try await session.sendPendingSeen(folder: f, store: store)
+        try await fs.downloadText(f, conn, maxMessages: FolderSync.headCount)
+        junk = f
+    }
+
+    /// Spam / not-spam moves that could not be done when the user asked (FR-111).
+    private func replayMoves(_ accountID: String, _ session: AccountSession, _ folders: [FolderState]) async throws {
+        let pending = try await store.pendingMoves(accountID: accountID)
+        guard !pending.isEmpty else { return }
+        for (messageID, target) in pending {
+            guard let m = try await store.message(id: messageID),
+                  let destination = folders.first(where: { $0.role == target }) else {
+                try await store.clearMove(messageID: messageID)
+                continue
+            }
+            do {
+                try await session.move(m, toPath: destination.path)
+                try await store.deleteMessage(id: messageID)
+            } catch MailError.messageNotFound {
+                try await store.clearMove(messageID: messageID)
+            }
+        }
+        emit(.messagesChanged(accountID))
     }
 
     /// Folders already set up: new mail since last time, then read/deleted changes made elsewhere.

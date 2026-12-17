@@ -8,8 +8,10 @@ struct ReaderView: View {
 
     @State private var detail: MessageDetail?
     @State private var error: MailError?
-    @State private var allowRemote = false
+    @State private var allowRemote = true
     @State private var hoveredLink = ""
+    /// data-model.md 偏好: remote images show unless the user chose to block them (FR-113).
+    @AppStorage("blockRemoteImages") private var blockRemoteImages = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -38,16 +40,22 @@ struct ReaderView: View {
                 MailWebView(html: MailDocument.html(for: detail, allowRemote: allowRemote)) { hoveredLink = $0 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
-                if !hoveredLink.isEmpty {
-                    Text(hoveredLink)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.bar)
-                }
+                    // Floats over the body and ignores the mouse: inserting it into the layout used to push the
+                    // body up, move the link out from under the cursor and flicker (research.md R107).
+                    .overlay(alignment: .bottomLeading) {
+                        if !hoveredLink.isEmpty {
+                            Text(hoveredLink)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
+                                .padding(6)
+                                .frame(maxWidth: 520, alignment: .leading)
+                                .allowsHitTesting(false)
+                        }
+                    }
             } else if let error {
                 ContentUnavailableView {
                     Label(error.userMessage, systemImage: "exclamationmark.triangle")
@@ -77,7 +85,7 @@ struct ReaderView: View {
     private func load() async {
         guard let service = model.service else { return }
         error = nil
-        allowRemote = false
+        allowRemote = !blockRemoteImages
         hoveredLink = ""
         do {
             detail = try await service.message(messageID)
@@ -105,6 +113,11 @@ struct ReaderView: View {
                 Spacer()
                 Text(d.summary.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
             }
+            if d.summary.folderRole == .junk {
+                Label("来自垃圾箱", systemImage: "xmark.bin")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if !d.to.isEmpty { peopleLine("收件人", d.to) }
             if !d.cc.isEmpty { peopleLine("抄送", d.cc) }
         }
@@ -120,16 +133,19 @@ struct ReaderView: View {
         .font(.callout)
     }
 
+    /// Shown only when the user chose to block remote images; neutral, not alarming (contracts/ui.md 阅读区).
     private var remoteBanner: some View {
-        HStack {
-            Image(systemName: "eye.slash")
-            Text("已阻止远程图片，以保护你的隐私")
+        HStack(spacing: 8) {
+            Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.secondary)
+            Text("远程图片已按你的设置阻止")
+                .foregroundStyle(.secondary)
             Spacer()
             Button("显示图片") { allowRemote = true }
+                .controlSize(.small)
         }
         .font(.callout)
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.yellow.opacity(0.12))
+        .padding(.vertical, 6)
+        .background(.quaternary.opacity(0.5))
     }
 }

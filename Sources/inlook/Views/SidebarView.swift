@@ -39,16 +39,6 @@ struct SidebarView: View {
                     Label("添加账号", systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
-                Menu {
-                    Button("清理缓存（\(formatted(model.storage.cacheBytes))）") { model.clearCache() }
-                        .disabled(model.storage.cacheBytes == 0)
-                } label: {
-                    Text("本地占用 \(formatted(model.storage.total))")
-                }
-                .menuStyle(.borderlessButton)
-                .foregroundStyle(.secondary)
-                .font(.caption)
-                .help("数据库 \(formatted(model.storage.databaseBytes))，附件缓存 \(formatted(model.storage.cacheBytes))")
             }
             .padding(14)
         }
@@ -95,7 +85,7 @@ struct AccountStatusLine: View {
                     Text("尚未同步")
                 }
             }
-            ForEach(FolderRole.allCases, id: \.self) { role in
+            ForEach([FolderRole.inbox, .sent], id: \.self) { role in
                 if let p = status?.backfill[role], p.total > 0, !p.isComplete {
                     Text("\(role == .inbox ? "收件箱" : "已发送") \(p.synced.formatted()) / \(p.total.formatted())")
                     ProgressView(value: Double(p.synced), total: Double(p.total))

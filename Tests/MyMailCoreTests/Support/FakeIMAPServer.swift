@@ -39,6 +39,10 @@ final class FakeIMAPServer: @unchecked Sendable {
         /// Drop the connection at the (dropAfterMatches + 1)-th command whose text contains this, once.
         var dropOnMatch: String?
         var dropAfterMatches = 0
+        /// No junk folder at all.
+        var noJunk = false
+        /// Withhold the MOVE capability (forces COPY + EXPUNGE).
+        var noMove = false
     }
 
     final class Mailbox {
@@ -106,6 +110,28 @@ final class FakeIMAPServer: @unchecked Sendable {
         case .icloud:
             mailboxes = [inbox, Mailbox(path: "Sent Messages", list: [], xlist: [])]
         }
+        if !options.noJunk {
+            switch options.style {
+            case .gmail: mailboxes.append(Mailbox(path: "[Gmail]/Spam", list: [#"\HasNoChildren"#, #"\Junk"#], xlist: [#"\Spam"#]))
+            case .gmailLocalized: mailboxes.append(Mailbox(path: "[Gmail]/&V4NXPpCuTvY-", list: [#"\Junk"#], xlist: [#"\Spam"#]))
+            case .qq: mailboxes.append(Mailbox(path: "Junk", list: [], xlist: [#"\Spam"#]))
+            case .netease: mailboxes.append(Mailbox(path: "&V4NXPpCuTvY-", list: [#"\Junk"#], xlist: [#"\Spam"#]))
+            case .icloud: mailboxes.append(Mailbox(path: "Junk", list: [], xlist: []))
+            }
+        }
+    }
+
+    var junkPath: String? {
+        lock.withLock { mailboxes.first { $0.listAttributes.contains(#"\Junk"#) || $0.xlistAttributes.contains(#"\Spam"#) || $0.path == "Junk" }?.path }
+    }
+
+    func subjects(in path: String) -> [String] {
+        lock.withLock {
+            mailbox(path)!.messages.map { m in
+                let h = MIMEParser.parseHeaders(m.header)
+                return h.subject
+            }
+        }
     }
 
     // MARK: Test-facing API
@@ -126,12 +152,13 @@ final class FakeIMAPServer: @unchecked Sendable {
         let o = options
         var caps = ["IMAP4rev1", "ID", "UIDPLUS"]
         switch o.style {
-        case .gmail, .gmailLocalized: caps += ["XLIST", "X-GM-EXT-1", "IDLE"]
+        case .gmail, .gmailLocalized: caps += ["XLIST", "X-GM-EXT-1", "IDLE", "MOVE"]
         case .qq: caps += ["XLIST", "IDLE", "MOVE"]
         case .netease: caps += ["XLIST", "SPECIAL-USE"]
         case .icloud: break
         }
         if o.condstore { caps.append("CONDSTORE") }
+        if o.noMove { caps.removeAll { $0 == "MOVE" } }
         return caps
     }
 
@@ -340,6 +367,45 @@ final class FakeIMAPServer: @unchecked Sendable {
                 }
             }
             return ok()
+        case "COPY", "MOVE":
+            guard let source = s.selected, args.count >= 2, let set = args[0].asString, let path = args[1].asString else {
+                return bad("\(name) syntax")
+            }
+            if name == "MOVE" && !capabilities.contains("MOVE") { return bad("unknown command MOVE") }
+            let result: [String]? = lock.withLock {
+                guard let target = mailbox(path) else { return nil }
+                let wanted = Self.parseSet(set, max: source.messages.last?.uid ?? 0)
+                var lines: [String] = []
+                for (index, m) in source.messages.enumerated().reversed() where wanted.contains(m.uid) {
+                    var copy = m
+                    copy.uid = target.uidNext
+                    target.uidNext += 1
+                    target.highestModSeq += 1
+                    copy.modseq = target.highestModSeq
+                    copy.flags.remove(#"\Deleted"#)
+                    target.messages.append(copy)
+                    if name == "MOVE" {
+                        source.messages.remove(at: index)
+                        lines.append("* \(index + 1) EXPUNGE")
+                    }
+                }
+                return lines
+            }
+            guard let result else { return no("[TRYCREATE] No such mailbox") }
+            return ok(result)
+        case "EXPUNGE":
+            guard let box = s.selected else { return bad("no mailbox selected") }
+            let lines: [String] = lock.withLock {
+                let wanted = byUID && !args.isEmpty ? Self.parseSet(args[0].asString ?? "", max: box.messages.last?.uid ?? 0) : nil
+                var out: [String] = []
+                for (index, m) in box.messages.enumerated().reversed()
+                    where m.flags.contains(#"\Deleted"#) && (wanted?.contains(m.uid) ?? true) {
+                    box.messages.remove(at: index)
+                    out.append("* \(index + 1) EXPUNGE")
+                }
+                return out
+            }
+            return ok(lines)
         default:
             return bad("unknown command \(name)")
         }

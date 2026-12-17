@@ -52,7 +52,7 @@ struct AddAccountTests {
         #expect(await h.service.accounts().map(\.id) == [account.id])
         #expect(h.credentials.password(for: account.id) == "app-password")
         let folders = try await h.store.folders(accountID: account.id)
-        #expect(Set(folders.map(\.role)) == [.inbox, .sent])
+        #expect(Set(folders.map(\.role)) == [.inbox, .sent, .junk]) // 002: junk folder added too
         #expect(folders.first { $0.role == .sent }?.path == "[Gmail]/Sent Mail")
     }
 

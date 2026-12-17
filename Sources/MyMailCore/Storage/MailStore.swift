@@ -153,6 +153,13 @@ public actor MailStore {
         return out
     }
 
+    /// Removes a folder and its local mail (used when the server no longer has it; tests simulate 001 accounts).
+    public func removeFolder(accountID: String, role: FolderRole) throws {
+        try db.transaction {
+            try db.run("DELETE FROM folder WHERE account_id = ? AND role = ?", [.text(accountID), .text(role.rawValue)])
+        }
+    }
+
     public func allFolders() throws -> [FolderState] {
         var out: [FolderState] = []
         try db.query("SELECT \(Self.folderColumns) FROM folder") { out.append(folderRow($0)) }
@@ -484,18 +491,29 @@ public actor MailStore {
         return out
     }
 
-    /// One page of messages in a scope, newest first, filtered by the search query (FR-026～FR-030).
-    public func page(scope: Scope, query: String, offset: Int, limit: Int) throws -> MessagePage {
-        let scopeSQL: String
-        var scopeArgs: [SQLValue] = []
+    /// Inbox mail whose sender is on the spam list (data-model.md 视图分类).
+    static let fromSpamSender = "lower(trim(m.from_addr)) IN (SELECT address FROM spam_sender)"
+
+    /// SQL condition (over `m`, `f`) selecting a scope: 主要 excludes spam senders; 其它 is junk ∪ spam senders.
+    static func scopeCondition(_ scope: Scope) -> (sql: String, args: [SQLValue]) {
         switch scope {
         case .allInboxes:
-            scopeSQL = "f.role = 'inbox'"
+            return ("f.role = 'inbox' AND NOT \(fromSpamSender)", [])
+        case .folder(let accountID, .inbox):
+            return ("f.account_id = ? AND f.role = 'inbox' AND NOT \(fromSpamSender)", [.text(accountID)])
         case .folder(let accountID, let role):
-            scopeSQL = "f.account_id = ? AND f.role = ?"
-            scopeArgs = [.text(accountID), .text(role.rawValue)]
+            return ("f.account_id = ? AND f.role = ?", [.text(accountID), .text(role.rawValue)])
+        case .other(let accountID):
+            let base = "(f.role = 'junk' OR (f.role = 'inbox' AND \(fromSpamSender)))"
+            if let accountID { return ("f.account_id = ? AND \(base)", [.text(accountID)]) }
+            return (base, [])
         }
-        let q = SearchIndex.pageQuery(columns: Self.summaryColumns, scope: scopeSQL, scopeArgs: scopeArgs,
+    }
+
+    /// One page of messages in a scope, newest first, filtered by the search query (FR-026～FR-030, FR-105).
+    public func page(scope: Scope, query: String, offset: Int, limit: Int) throws -> MessagePage {
+        let c = Self.scopeCondition(scope)
+        let q = SearchIndex.pageQuery(columns: Self.summaryColumns, scope: c.sql, scopeArgs: c.args,
                                       query: query, offset: offset, limit: limit + 1)
         var items: [MessageSummary] = []
         try db.query(q.sql, q.args) { items.append(summaryRow($0)) }
@@ -504,14 +522,104 @@ public actor MailStore {
         return MessagePage(items: items, hasMore: hasMore, searchNote: q.note)
     }
 
-    /// Unread messages in inboxes (data-model.md Message.seen), per account and in total.
+    /// Ids of every unread message in the scope and search (FR-101), for “全部标为已读”.
+    public func unreadIDs(scope: Scope, query: String) throws -> [Int64] {
+        let c = Self.scopeCondition(scope)
+        let q = SearchIndex.pageQuery(columns: "m.id", scope: c.sql + " AND m.seen = 0", scopeArgs: c.args,
+                                      query: query, offset: 0, limit: Int(Int32.max))
+        var ids: [Int64] = []
+        try db.query(q.sql, q.args) { ids.append($0.int(0)) }
+        return ids
+    }
+
+    /// Unread counts for 主要 and 其它, per account and in total (FR-110).
     public func unreadCounts() throws -> UnreadCounts {
-        var by: [String: Int] = [:]
+        var primary: [String: Int] = [:]
+        var other: [String: Int] = [:]
         try db.query("""
-            SELECT f.account_id, COUNT(*) FROM message m JOIN folder f ON f.id = m.folder_id
-            WHERE f.role = 'inbox' AND m.seen = 0 GROUP BY f.account_id
-            """) { by[$0.text(0)] = Int($0.int(1)) }
-        return UnreadCounts(total: by.values.reduce(0, +), byAccount: by)
+            SELECT f.account_id,
+                   SUM(CASE WHEN f.role = 'inbox' AND NOT \(Self.fromSpamSender) THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN f.role = 'junk' OR (f.role = 'inbox' AND \(Self.fromSpamSender)) THEN 1 ELSE 0 END)
+            FROM message m JOIN folder f ON f.id = m.folder_id
+            WHERE m.seen = 0 AND f.role IN ('inbox', 'junk') GROUP BY f.account_id
+            """) { r in
+            if r.int(1) > 0 { primary[r.text(0)] = Int(r.int(1)) }
+            if r.int(2) > 0 { other[r.text(0)] = Int(r.int(2)) }
+        }
+        return UnreadCounts(total: primary.values.reduce(0, +), byAccount: primary,
+                            other: other.values.reduce(0, +), otherByAccount: other)
+    }
+
+    /// Marks many messages read locally and queues the server write-back in one transaction (FR-103).
+    public func queueSeen(messageIDs ids: [Int64], seen: Bool) throws {
+        guard !ids.isEmpty else { return }
+        try db.transaction {
+            for id in ids {
+                try db.run("UPDATE message SET seen = ? WHERE id = ?", [.int(seen ? 1 : 0), .int(id)])
+                try db.run("INSERT OR REPLACE INTO pending_seen(message_id, seen) VALUES(?,?)", [.int(id), .int(seen ? 1 : 0)])
+            }
+        }
+    }
+
+    /// Pending read-flag writes of a folder: uid and desired value (data-model.md PendingSeen).
+    func pendingSeenUIDs(folderID: Int64) throws -> [(id: Int64, uid: UInt32, seen: Bool)] {
+        var out: [(Int64, UInt32, Bool)] = []
+        try db.query("""
+            SELECT p.message_id, m.uid, p.seen FROM pending_seen p JOIN message m ON m.id = p.message_id
+            WHERE m.folder_id = ?
+            """, [.int(folderID)]) { out.append(($0.int(0), UInt32(truncatingIfNeeded: $0.int(1)), $0.int(2) != 0)) }
+        return out
+    }
+
+    // MARK: Spam senders (data-model.md SpamSender)
+
+    static func normalized(_ address: String) -> String {
+        address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    public func addSpamSender(_ address: String, at date: Date) throws {
+        let a = Self.normalized(address)
+        guard !a.isEmpty else { return }
+        try db.run("INSERT OR IGNORE INTO spam_sender(address, added_at) VALUES(?,?)", [.text(a), .double(date.timeIntervalSince1970)])
+    }
+
+    public func removeSpamSender(_ address: String) throws {
+        try db.run("DELETE FROM spam_sender WHERE address = ?", [.text(Self.normalized(address))])
+    }
+
+    public func spamSenders() throws -> [SpamSender] {
+        var out: [SpamSender] = []
+        try db.query("SELECT address, added_at FROM spam_sender ORDER BY added_at DESC") {
+            out.append(SpamSender(address: $0.text(0), addedAt: Date(timeIntervalSince1970: $0.double(1))))
+        }
+        return out
+    }
+
+    public func isSpamSender(_ address: String) throws -> Bool {
+        try db.scalar("SELECT COUNT(*) FROM spam_sender WHERE address = ?", [.text(Self.normalized(address))]) > 0
+    }
+
+    // MARK: Pending moves (data-model.md PendingMove)
+
+    public func queueMove(messageID: Int64, to target: FolderRole) throws {
+        try db.run("INSERT OR REPLACE INTO pending_move(message_id, target) VALUES(?,?)", [.int(messageID), .text(target.rawValue)])
+    }
+
+    public func clearMove(messageID: Int64) throws {
+        try db.run("DELETE FROM pending_move WHERE message_id = ?", [.int(messageID)])
+    }
+
+    public func pendingMoves(accountID: String) throws -> [(messageID: Int64, target: FolderRole)] {
+        var out: [(Int64, FolderRole)] = []
+        try db.query("""
+            SELECT p.message_id, p.target FROM pending_move p JOIN message m ON m.id = p.message_id
+            JOIN folder f ON f.id = m.folder_id WHERE f.account_id = ?
+            """, [.text(accountID)]) { out.append(($0.int(0), FolderRole(rawValue: $0.text(1)) ?? .junk)) }
+        return out
+    }
+
+    public func deleteMessage(id: Int64) throws {
+        try db.run("DELETE FROM message WHERE id = ?", [.int(id)])
     }
 
     public nonisolated func databaseBytes() -> Int64 {
@@ -521,6 +629,8 @@ public actor MailStore {
     }
 
     // MARK: Test helpers
+
+    func schemaVersion() throws -> Int { Int(try db.scalar("PRAGMA user_version")) }
 
     /// Caps the database file so the next large write fails with SQLITE_FULL.
     func limitDatabaseGrowth(extraPages: Int) throws {

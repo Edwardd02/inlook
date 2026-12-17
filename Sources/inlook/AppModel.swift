@@ -14,6 +14,9 @@ enum SidebarItem: Hashable {
     }
 }
 
+/// 主要 / 其它 (spec 002 FR-104).
+enum MailCategory: Hashable { case primary, other }
+
 /// UI state. Talks to the core only through `MailService` (contracts/core-api.md).
 @MainActor
 @Observable
@@ -23,6 +26,10 @@ final class AppModel {
 
     var accounts: [Account] = []
     var sidebarSelection: SidebarItem? = .allInboxes
+    var category: MailCategory = .primary
+    /// Number of messages waiting for the “全部标为已读” confirmation; nil when no confirmation is shown.
+    var markAllReadCount: Int?
+    var spamSenders: [SpamSender] = []
     var messages: [MessageSummary] = []
     var hasMore = false
     var searchText = ""
@@ -58,7 +65,30 @@ final class AppModel {
         }
     }
 
-    var scope: Scope { (sidebarSelection ?? .allInboxes).scope }
+    var scope: Scope {
+        let item = sidebarSelection ?? .allInboxes
+        guard category == .other else { return item.scope }
+        switch item {
+        case .allInboxes: return .other(nil)
+        case .folder(let id, .inbox): return .other(id)
+        case .folder: return item.scope
+        }
+    }
+
+    /// The 主要/其它 switch applies to inbox views only, never to 已发送 (FR-104).
+    var showsCategoryPicker: Bool {
+        if case .folder(_, .sent)? = sidebarSelection { return false }
+        return true
+    }
+
+    func unreadCount(for category: MailCategory) -> Int {
+        switch sidebarSelection ?? .allInboxes {
+        case .allInboxes: return category == .primary ? unread.total : unread.other
+        case .folder(let id, _): return (category == .primary ? unread.byAccount[id] : unread.otherByAccount[id]) ?? 0
+        }
+    }
+
+    var selectedMessage: MessageSummary? { messages.first { $0.id == selectedMessageID } }
 
     var isSyncing: Bool {
         statuses.values.contains { if case .syncing = $0.state { return true } else { return false } }
@@ -75,6 +105,7 @@ final class AppModel {
         if accounts.isEmpty { showingAddAccount = true }
         reload()
         updateStorage()
+        await loadSpamSenders()
         await service.startAutoRefresh()
         await service.refresh()
         for await event in service.events {
@@ -162,6 +193,70 @@ final class AppModel {
         messages = []
         selectedMessageID = nil
         reload()
+    }
+
+    func categoryChanged() {
+        messages = []
+        selectedMessageID = nil
+        reload()
+    }
+
+    // MARK: Mark all read (spec 002 US1)
+
+    /// Counts the unread messages in the current view and asks for confirmation (FR-102).
+    func requestMarkAllRead() {
+        guard let service else { return }
+        let scope = self.scope, query = searchText
+        Task {
+            let n = await service.unreadIDs(in: scope, matching: query).count
+            if n > 0 { markAllReadCount = n }
+        }
+    }
+
+    func confirmMarkAllRead() {
+        markAllReadCount = nil
+        guard let service else { return }
+        let scope = self.scope, query = searchText
+        for i in messages.indices { messages[i].seen = true }
+        Task {
+            await service.markAllRead(in: scope, matching: query)
+            reload()
+        }
+    }
+
+    /// Whether the current view has anything unread (disables the command otherwise).
+    var canMarkAllRead: Bool {
+        if case .folder(_, .sent)? = sidebarSelection { return messages.contains { !$0.seen } }
+        return unreadCount(for: category) > 0 || messages.contains { !$0.seen }
+    }
+
+    // MARK: Spam (spec 002 US2)
+
+    /// 标为垃圾邮件 in 主要, 不是垃圾邮件 in 其它.
+    func toggleSpam(_ id: Int64) {
+        guard let service, let message = messages.first(where: { $0.id == id }) else { return }
+        let inOther = category == .other || message.folderRole == .junk
+        if selectedMessageID == id { selectedMessageID = nil }
+        messages.removeAll { $0.id == id || (!inOther && $0.fromAddress.lowercased() == message.fromAddress.lowercased()) }
+        Task {
+            if inOther { try? await service.markNotSpam(id) } else { try? await service.markSpam(id) }
+            await loadSpamSenders()
+            reload()
+        }
+    }
+
+    func loadSpamSenders() async {
+        guard let service else { return }
+        spamSenders = await service.spamSenders()
+    }
+
+    func removeSpamSender(_ address: String) {
+        guard let service else { return }
+        Task {
+            await service.removeSpamSender(address)
+            await loadSpamSenders()
+            reload()
+        }
     }
 
     // MARK: Actions

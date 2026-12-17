@@ -41,8 +41,25 @@ struct InlookApp: App {
                     .disabled(model.showingAddAccount)
                 Button("立即收信") { model.refresh() }
                     .keyboardShortcut("r")
+                Divider()
+                Button("全部标为已读") { model.requestMarkAllRead() }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                    .disabled(!model.canMarkAllRead)
+                Button(spamTitle) {
+                    if let id = model.selectedMessageID { model.toggleSpam(id) }
+                }
+                .keyboardShortcut("j", modifiers: [.command, .shift])
+                .disabled(model.selectedMessage == nil || model.selectedMessage?.folderRole == .sent)
             }
         }
+
+        Settings {
+            SettingsView().environment(model)
+        }
+    }
+
+    private var spamTitle: String {
+        model.category == .other || model.selectedMessage?.folderRole == .junk ? "不是垃圾邮件" : "标为垃圾邮件"
     }
 }
 
@@ -76,6 +93,13 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem {
+                Button { model.requestMarkAllRead() } label: {
+                    Label("全部标为已读", systemImage: "envelope.open")
+                }
+                .help("全部标为已读（⇧⌘A）")
+                .disabled(!model.canMarkAllRead)
+            }
+            ToolbarItem {
                 Button {
                     model.refresh()
                 } label: {
@@ -90,6 +114,14 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.showingAddAccount) {
             AddAccountView()
+        }
+        .alert("全部标为已读？", isPresented: Binding(get: { model.markAllReadCount != nil },
+                                               set: { if !$0 { model.markAllReadCount = nil } })) {
+            Button("标为已读") { model.confirmMarkAllRead() }
+                .keyboardShortcut(.defaultAction)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将 \(model.markAllReadCount ?? 0) 封邮件标为已读，网页版和手机上也会同步。")
         }
         .overlay {
             if let error = model.startupError {

@@ -11,6 +11,17 @@ struct MessageListView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
+            if model.showsCategoryPicker {
+                Picker("分类", selection: $model.category) {
+                    Text(label("主要", model.unreadCount(for: .primary))).tag(MailCategory.primary)
+                    Text(label("其它", model.unreadCount(for: .other))).tag(MailCategory.other)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+                .help("“其它”包含垃圾箱中的邮件，以及你标为垃圾的发件人发来的邮件")
+            }
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("搜索发件人、主题、正文", text: $model.searchText)
@@ -57,6 +68,7 @@ struct MessageListView: View {
                     }
             }
         }
+        .onChange(of: model.category) { model.categoryChanged() }
         .onAppear { focus = .list }
         .onChange(of: model.searchFocusRequest) { focus = .search }
         .onChange(of: model.showingAddAccount) { if !model.showingAddAccount { focus = .list } }
@@ -79,6 +91,14 @@ struct MessageListView: View {
                     }
                     .contextMenu {
                         Button(message.seen ? "标为未读" : "标为已读") { model.setSeen(message.id, !message.seen) }
+                        if message.folderRole != .sent {
+                            Divider()
+                            if model.category == .other || message.folderRole == .junk {
+                                Button("不是垃圾邮件") { model.toggleSpam(message.id) }
+                            } else {
+                                Button("标为垃圾邮件") { model.toggleSpam(message.id) }
+                            }
+                        }
                     }
             }
         }
@@ -112,15 +132,21 @@ struct MessageListView: View {
         }
     }
 
+    private func label(_ name: String, _ unread: Int) -> String {
+        unread > 0 ? "\(name) \(unread)" : name
+    }
+
     private var title: String {
+        let suffix = model.showsCategoryPicker && model.category == .other ? " · 其它" : ""
         switch model.sidebarSelection ?? .allInboxes {
-        case .allInboxes: return "全部收件箱"
-        case .folder(let id, let role): return (role == .inbox ? "收件箱" : "已发送") + " · " + (model.account(id)?.email ?? "")
+        case .allInboxes: return "全部收件箱" + suffix
+        case .folder(let id, let role): return (role == .sent ? "已发送" : "收件箱") + suffix + " · " + (model.account(id)?.email ?? "")
         }
     }
 
     private var emptyTitle: String {
-        model.accounts.isEmpty ? "还没有添加邮箱" : "没有邮件"
+        if model.accounts.isEmpty { return "还没有添加邮箱" }
+        return model.showsCategoryPicker && model.category == .other ? "“其它”里没有邮件" : "没有邮件"
     }
 
     /// In the unified inbox, each row names its account (unless there is only one).

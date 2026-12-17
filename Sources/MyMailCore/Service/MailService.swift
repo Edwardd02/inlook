@@ -3,12 +3,27 @@ import Foundation
 // MARK: - Value types (contracts/core-api.md)
 
 public enum FolderRole: String, Sendable, Codable, Hashable, CaseIterable {
-    case inbox, sent
+    case inbox, sent, junk
 }
 
 public enum Scope: Hashable, Sendable {
+    /// “主要” across all accounts.
     case allInboxes
+    /// One folder; `.inbox` means that account's “主要”.
     case folder(String, FolderRole)
+    /// “其它”: junk folders plus inbox mail from spam senders; nil = all accounts (data-model.md 视图分类).
+    case other(String?)
+}
+
+/// A sender the user marked as spam (data-model.md SpamSender).
+public struct SpamSender: Identifiable, Hashable, Sendable {
+    public var address: String
+    public var addedAt: Date
+    public var id: String { address }
+    public init(address: String, addedAt: Date) {
+        self.address = address
+        self.addedAt = addedAt
+    }
 }
 
 public struct PageRequest: Sendable, Equatable {
@@ -63,11 +78,17 @@ public struct MessageDetail: Sendable {
 }
 
 public struct UnreadCounts: Sendable, Equatable {
+    /// “主要” (inbox mail not from spam senders).
     public var total: Int
     public var byAccount: [String: Int]
-    public init(total: Int = 0, byAccount: [String: Int] = [:]) {
+    /// “其它”.
+    public var other: Int
+    public var otherByAccount: [String: Int]
+    public init(total: Int = 0, byAccount: [String: Int] = [:], other: Int = 0, otherByAccount: [String: Int] = [:]) {
         self.total = total
         self.byAccount = byAccount
+        self.other = other
+        self.otherByAccount = otherByAccount
     }
 }
 
@@ -173,6 +194,7 @@ public actor MailService {
     public nonisolated let events: AsyncStream<MailEvent>
     nonisolated let continuation: AsyncStream<MailEvent>.Continuation
     private var pollTask: Task<Void, Never>?
+    private var writeBack: Task<Void, Never>?
 
     public init(directory: URL, cacheDirectory: URL? = nil, environment: MailEnvironment = .live()) throws {
         self.directory = directory
@@ -235,6 +257,9 @@ public actor MailService {
             if let sent = folders.sent {
                 try await store.upsertFolder(accountID: account.id, role: .sent, path: sent.path, displayName: sent.displayName)
             }
+            if let junk = folders.junk {
+                try await store.upsertFolder(accountID: account.id, role: .junk, path: junk.path, displayName: junk.displayName)
+            }
         } catch {
             try? await store.deleteAccount(account.id)
             env.credentials.deletePassword(for: account.id)
@@ -292,6 +317,7 @@ public actor MailService {
             switch scope {
             case .allInboxes: inScope = f.role == .inbox
             case .folder(let id, let role): inScope = f.accountID == id && f.role == role
+            case .other(let id): inScope = f.role == .inbox && (id == nil || f.accountID == id)
             }
             return inScope && f.phase != .complete
         }
@@ -299,6 +325,89 @@ public actor MailService {
 
     public func unreadCounts() async -> UnreadCounts {
         (try? await store.unreadCounts()) ?? UnreadCounts()
+    }
+
+    // MARK: Mark all read (User Story 1, 002)
+
+    public func unreadIDs(in scope: Scope, matching query: String) async -> [Int64] {
+        (try? await store.unreadIDs(scope: scope, query: query)) ?? []
+    }
+
+    /// Marks every unread message in the view read: locally at once, on the server in the background in
+    /// batches; anything not written back is retried by the next sync (FR-101～FR-103). Returns the count.
+    @discardableResult
+    public func markAllRead(in scope: Scope, matching query: String) async -> Int {
+        let ids = await unreadIDs(in: scope, matching: query)
+        guard !ids.isEmpty else { return 0 }
+        do { try await store.queueSeen(messageIDs: ids, seen: true) } catch { return 0 }
+        for a in await accounts() { emit(.messagesChanged(a.id)) }
+        let previous = writeBack
+        writeBack = Task { [weak self] in
+            await previous?.value
+            await self?.writeBackPendingSeen()
+        }
+        return ids.count
+    }
+
+    /// Waits for background write-backs started by `markAllRead` (tests, app shutdown).
+    func flushPendingWrites() async {
+        await writeBack?.value
+    }
+
+    private func writeBackPendingSeen() async {
+        for f in (try? await store.allFolders()) ?? [] {
+            guard let pending = try? await store.pendingSeenUIDs(folderID: f.id), !pending.isEmpty,
+                  let session = try? await session(for: f.accountID) else { continue }
+            try? await session.sendPendingSeen(folder: f, store: store)
+        }
+    }
+
+    // MARK: Spam (User Story 2, 002)
+
+    /// Moves the message to the server's junk folder and adds its sender to the spam list (FR-108).
+    /// When the server cannot be reached the move is queued; the sender rule applies at once either way.
+    public func markSpam(_ id: Int64) async throws {
+        guard let m = try await store.message(id: id) else { throw MailError.messageNotFound }
+        try await store.addSpamSender(m.summary.fromAddress, at: env.now())
+        emit(.messagesChanged(m.summary.accountID))
+        guard m.summary.folderRole == .inbox,
+              let junk = try await store.folders(accountID: m.summary.accountID).first(where: { $0.role == .junk }) else { return }
+        await moveOnServer(m, to: junk)
+    }
+
+    /// Forgets the sender and, for mail in the junk folder, moves it back to the inbox (FR-109).
+    public func markNotSpam(_ id: Int64) async throws {
+        guard let m = try await store.message(id: id) else { throw MailError.messageNotFound }
+        try await store.removeSpamSender(m.summary.fromAddress)
+        emit(.messagesChanged(m.summary.accountID))
+        guard m.summary.folderRole == .junk,
+              let inbox = try await store.folders(accountID: m.summary.accountID).first(where: { $0.role == .inbox }) else { return }
+        await moveOnServer(m, to: inbox)
+    }
+
+    private func moveOnServer(_ m: StoredMessage, to target: FolderState) async {
+        let accountID = m.summary.accountID
+        do {
+            let session = try await session(for: accountID)
+            try await session.move(m, toPath: target.path)
+            try await store.deleteMessage(id: m.summary.id)
+            emit(.messagesChanged(accountID))
+            refresh(accountID) // bring in the moved copy
+        } catch MailError.messageNotFound {
+            try? await store.deleteMessage(id: m.summary.id)
+            emit(.messagesChanged(accountID))
+        } catch {
+            try? await store.queueMove(messageID: m.summary.id, to: target.role)
+        }
+    }
+
+    public func spamSenders() async -> [SpamSender] {
+        (try? await store.spamSenders()) ?? []
+    }
+
+    public func removeSpamSender(_ address: String) async {
+        try? await store.removeSpamSender(address)
+        for a in await accounts() { emit(.messagesChanged(a.id)) }
     }
 
     // MARK: Reading

@@ -259,6 +259,28 @@ actor IMAPConnection {
         try await command("UID STORE \(uid) \(seen ? "+" : "-")FLAGS.SILENT (\\Seen)")
     }
 
+    /// Read flag for a whole UID set at once (“全部标为已读”, batched write-back).
+    func storeSeen(set: String, _ seen: Bool) async throws {
+        try await command("UID STORE \(set) \(seen ? "+" : "-")FLAGS.SILENT (\\Seen)", timeout: .seconds(120))
+    }
+
+    func move(uids set: String, to path: String) async throws {
+        try await command([.atom("UID MOVE \(set)"), .string(path)])
+    }
+
+    func copy(uids set: String, to path: String) async throws {
+        try await command([.atom("UID COPY \(set)"), .string(path)])
+    }
+
+    func markDeleted(uids set: String) async throws {
+        try await command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
+    }
+
+    /// Removes only the given messages (UIDPLUS), never other \\Deleted mail in the folder.
+    func expunge(uids set: String) async throws {
+        try await command("UID EXPUNGE \(set)")
+    }
+
     // MARK: Helpers
 
     static func quote(_ s: String) -> String {

@@ -1,89 +1,166 @@
 import SwiftUI
 import MyMailCore
 
-/// contracts/ui.md「添加账号」: provider first, auto-detected from the address, with Chinese instructions.
+/// 添加账号 (spec 002 US4): only address and password; the server is recognised from the address,
+/// and a failed login is explained right under the password field (contracts/ui.md).
 struct AddAccountView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    @State private var providerID = "gmail"
     @State private var email = ""
     @State private var password = ""
-    @State private var host = "imap.gmail.com"
+    @State private var host = ""
     @State private var port = "993"
     @State private var username = ""
+    @State private var hostEdited = false
     @State private var showAdvanced = false
+    @State private var showHowTo = false
     @State private var verifying = false
+    @State private var discovering = false
+    @State private var discovered: DiscoveredServer?
     @State private var error: MailError?
+    @State private var lookup: Task<Void, Never>?
 
-    private var provider: Provider { Provider.find(id: providerID) ?? Provider.all[0] }
+    private var provider: Provider { discovered?.provider ?? Provider.find(id: "custom")! }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("添加邮箱账号").font(.title2.bold())
-
-            Form {
-                Picker("邮箱类型", selection: $providerID) {
-                    ForEach(Provider.all) { Text($0.name).tag($0.id) }
-                }
-                TextField("邮箱地址", text: $email, prompt: Text("name@example.com"))
-                SecureField(provider.passwordLabel, text: $password)
-                DisclosureGroup("高级设置", isExpanded: $showAdvanced) {
-                    TextField("IMAP 服务器", text: $host, prompt: Text("imap.example.com"))
-                    TextField("端口", text: $port)
-                    TextField("用户名", text: $username, prompt: Text("默认与邮箱地址相同"))
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: "envelope.badge")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("添加邮箱账号").font(.title3.weight(.semibold))
+                    Text("输入邮箱地址和密码，服务器会自动识别。").font(.callout).foregroundStyle(.secondary)
                 }
             }
-            .formStyle(.grouped)
-            .disabled(verifying)
 
-            Label {
-                Text(provider.instructions).fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "info.circle")
+            field("邮箱地址") {
+                TextField("", text: $email, prompt: Text("name@example.com"))
+                    .textFieldStyle(.roundedBorder)
+                    .textContentType(.emailAddress)
+                discoveryLine
             }
-            .font(.callout)
-            .foregroundStyle(.secondary)
 
-            if let error {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(error.userMessage).bold()
-                    Text(error.advice).fixedSize(horizontal: false, vertical: true)
-                    if let detail = error.serverDetail {
-                        Text("服务器原话：\(detail)").font(.caption).textSelection(.enabled)
+            field(provider.passwordLabel) {
+                SecureField("", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                if let error { ErrorCallout(error: error) }
+            }
+
+            DisclosureGroup("高级设置", isExpanded: $showAdvanced) {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                    GridRow {
+                        Text("IMAP 服务器").foregroundStyle(.secondary)
+                        TextField("", text: $host, prompt: Text("imap.example.com"))
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: host) { if host != discovered?.host { hostEdited = true } }
+                    }
+                    GridRow {
+                        Text("端口").foregroundStyle(.secondary)
+                        TextField("", text: $port).textFieldStyle(.roundedBorder).frame(width: 80)
+                    }
+                    GridRow {
+                        Text("用户名").foregroundStyle(.secondary)
+                        TextField("", text: $username, prompt: Text("默认与邮箱地址相同")).textFieldStyle(.roundedBorder)
                     }
                 }
-                .foregroundStyle(.red)
+                .padding(.top, 8)
             }
 
             HStack {
-                if verifying { ProgressView().controlSize(.small) }
+                if verifying {
+                    ProgressView().controlSize(.small)
+                    Text("正在验证…").font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(verifying)
-                Button(verifying ? "正在验证…" : "验证并添加") { submit() }
+                Button("添加") { submit() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(verifying || email.isEmpty || password.isEmpty || host.isEmpty)
+                    .disabled(verifying || !email.contains("@") || password.isEmpty || host.isEmpty)
             }
         }
         .padding(24)
-        .frame(width: 520)
-        .onChange(of: providerID) {
-            host = provider.host
-            port = String(provider.port)
-            showAdvanced = providerID == "custom"
-        }
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
         .onChange(of: email) {
-            if let guessed = Provider.guess(forEmail: email), guessed.id != providerID {
-                providerID = guessed.id
+            error = nil
+            scheduleLookup()
+        }
+        .onChange(of: password) { error = nil }
+    }
+
+    private func field<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            content()
+        }
+    }
+
+    @ViewBuilder private var discoveryLine: some View {
+        if discovering {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("正在识别服务器…")
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else if let d = discovered {
+            HStack(spacing: 6) {
+                Image(systemName: d.confident ? "checkmark.circle" : "questionmark.circle")
+                    .foregroundStyle(d.confident ? Color.green : Color.orange)
+                Text(d.summary).fixedSize(horizontal: false, vertical: true)
+                if d.provider.id != "custom" || d.hostedBy != nil {
+                    Button("怎么获取？") { showHowTo.toggle() }
+                        .buttonStyle(.link)
+                        .popover(isPresented: $showHowTo, arrowEdge: .bottom) { howTo(d) }
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func howTo(_ d: DiscoveredServer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(d.provider.instructions)
+            if d.provider.id == "gmail" && d.hostedBy != nil {
+                Text("学校或公司的 Google 邮箱可能不允许应用专用密码；用 Google 账号直接登录会在后续版本支持。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+        .frame(width: 320, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(14)
+    }
+
+    private func scheduleLookup() {
+        lookup?.cancel()
+        let address = email
+        lookup = Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, address.contains("@") else { return }
+            discovering = true
+            let result = await ServerDiscovery.discover(email: address)
+            guard !Task.isCancelled else { return }
+            discovering = false
+            discovered = result
+            if let result, !hostEdited {
+                host = result.host
+                port = String(result.port)
+                hostEdited = false
+            }
+            if let result, !result.confident { showAdvanced = true }
         }
     }
 
     private func submit() {
         error = nil
         verifying = true
+        let providerID = discovered?.provider.id ?? "custom"
         // Google shows app passwords in groups of four; the spaces are not part of the password.
         let secret = providerID == "gmail" ? password.replacingOccurrences(of: " ", with: "") : password
         let draft = AccountDraft(email: email, providerID: providerID, host: host, port: Int(port) ?? 0, username: username)
@@ -98,5 +175,42 @@ struct AddAccountView: View {
                 self.error = .server(error.localizedDescription)
             }
         }
+    }
+}
+
+/// A calm, specific explanation under the password field: what happened, what to do, and the
+/// server's own words folded away (research.md R108).
+private struct ErrorCallout: View {
+    let error: MailError
+    @State private var showDetail = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(error.userMessage).font(.callout.weight(.medium))
+                Text(error.advice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                if let detail = error.serverDetail {
+                    DisclosureGroup("详细信息", isExpanded: $showDetail) {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.25)))
     }
 }

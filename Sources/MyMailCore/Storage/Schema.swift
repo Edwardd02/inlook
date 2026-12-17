@@ -2,7 +2,7 @@ import Foundation
 
 /// Tables from data-model.md. Constraints mirror the field rules documented there.
 enum Schema {
-    static let version = 1
+    static let version = 2
 
     static func create(in db: SQLiteDatabase) throws {
         try db.execute("""
@@ -17,21 +17,7 @@ enum Schema {
             created_at REAL NOT NULL,
             UNIQUE(email, host));
 
-        CREATE TABLE IF NOT EXISTS folder(
-            id INTEGER PRIMARY KEY,
-            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-            role TEXT NOT NULL CHECK(role IN ('inbox', 'sent')),
-            path TEXT NOT NULL,
-            display_name TEXT NOT NULL,
-            uid_validity INTEGER NOT NULL DEFAULT 0,
-            uid_next INTEGER NOT NULL DEFAULT 0,
-            highest_modseq INTEGER,
-            max_uid INTEGER NOT NULL DEFAULT 0,
-            oldest_synced_uid INTEGER,
-            server_count INTEGER NOT NULL DEFAULT 0,
-            phase TEXT NOT NULL DEFAULT 'new' CHECK(phase IN ('new', 'backfilling', 'complete')),
-            last_full_reconcile REAL,
-            UNIQUE(account_id, role));
+        \(folderTableSQL(name: "folder", roles: ["inbox", "sent", "junk"], ifNotExists: true))
 
         CREATE TABLE IF NOT EXISTS message(
             id INTEGER PRIMARY KEY,
@@ -86,7 +72,50 @@ enum Schema {
             DELETE FROM fts_bi WHERE rowid = old.id;
         END;
 
-        PRAGMA user_version = \(version);
+        CREATE TABLE IF NOT EXISTS spam_sender(
+            address TEXT PRIMARY KEY,
+            added_at REAL NOT NULL);
+
+        CREATE TABLE IF NOT EXISTS pending_move(
+            message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+            target TEXT NOT NULL CHECK(target IN ('junk', 'inbox')));
         """)
+        try migrateFolderRoles(in: db)
+        try db.execute("PRAGMA user_version = \(version)")
+    }
+
+    /// Folder table DDL; `roles` lists the allowed values of `role` (data-model.md Folder.role).
+    static func folderTableSQL(name: String, roles: [String], ifNotExists: Bool = false) -> String {
+        let allowed = roles.map { "'\($0)'" }.joined(separator: ", ")
+        return """
+        CREATE TABLE \(ifNotExists ? "IF NOT EXISTS " : "")\(name)(
+            id INTEGER PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK(role IN (\(allowed))),
+            path TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            uid_validity INTEGER NOT NULL DEFAULT 0,
+            uid_next INTEGER NOT NULL DEFAULT 0,
+            highest_modseq INTEGER,
+            max_uid INTEGER NOT NULL DEFAULT 0,
+            oldest_synced_uid INTEGER,
+            server_count INTEGER NOT NULL DEFAULT 0,
+            phase TEXT NOT NULL DEFAULT 'new' CHECK(phase IN ('new', 'backfilling', 'complete')),
+            last_full_reconcile REAL,
+            UNIQUE(account_id, role));
+        """
+    }
+
+    /// v1 → v2: SQLite cannot change a CHECK constraint, so a v1 folder table (inbox/sent only) is rebuilt.
+    private static func migrateFolderRoles(in db: SQLiteDatabase) throws {
+        var sql = ""
+        try db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'folder'") { sql = $0.text(0) }
+        guard !sql.contains("'junk'") else { return }
+        try db.execute("PRAGMA foreign_keys=OFF")
+        defer { try? db.execute("PRAGMA foreign_keys=ON") }
+        try db.transaction {
+            try db.execute(folderTableSQL(name: "folder_v2", roles: ["inbox", "sent", "junk"]))
+            try db.execute("INSERT INTO folder_v2 SELECT * FROM folder; DROP TABLE folder; ALTER TABLE folder_v2 RENAME TO folder;")
+        }
     }
 }

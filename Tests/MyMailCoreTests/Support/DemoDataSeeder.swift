@@ -70,4 +70,13 @@ func seedDemoData() async throws {
         layout: MessageLayout(textParts: [text("1")], attachments: []), contentType: "text/plain")])
     let sid = try #require(try await store.messagesNeedingText(folderID: sent.id, limit: 1).first?.messageID)
     try await store.saveText(messageID: sid, text: "预算已更新，请查看。", html: nil, state: .complete)
+
+    // 002: a junk folder for the 主要/其它 switch
+    let junk = try await store.upsertFolder(accountID: account.id, role: .junk, path: "[Gmail]/Spam", displayName: "Spam")
+    try await store.insertMessages(folderID: junk.id, [NewMessage(
+        uid: 1, messageID: nil, date: now.addingTimeInterval(-5000), fromName: "幸运抽奖", fromAddress: "lucky@prize.example",
+        to: "demo@example.com", cc: "", subject: "恭喜你中奖了！", seen: false, size: 1500,
+        layout: MessageLayout(textParts: [text("1")], attachments: []), contentType: "text/plain")])
+    let jid = try #require(try await store.messagesNeedingText(folderID: junk.id, limit: 1).first?.messageID)
+    try await store.saveText(messageID: jid, text: "点击领取你的大奖。", html: nil, state: .complete)
 }

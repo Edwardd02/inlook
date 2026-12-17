@@ -127,6 +127,40 @@ actor AccountSession {
         }
     }
 
+    /// Batched write-back of a folder's pending read flags: one `UID STORE <set>` per 1000 messages (research.md R104).
+    func sendPendingSeen(folder f: FolderState, store: MailStore) async throws {
+        let pending = try await store.pendingSeenUIDs(folderID: f.id)
+        guard !pending.isEmpty else { return }
+        try await withInteractive(selecting: f.path, validity: f.uidValidity) { conn in
+            for seen in [true, false] {
+                let group = pending.filter { $0.seen == seen }
+                var start = 0
+                while start < group.count {
+                    let chunk = Array(group[start..<min(start + 1000, group.count)])
+                    try await conn.storeSeen(set: UIDSet.format(chunk.map(\.uid)), seen)
+                    for p in chunk { try await store.acknowledgeSeen(p.id, seen) }
+                    start += 1000
+                }
+            }
+        }
+    }
+
+    /// Moves one message to another folder on the server (research.md R103): MOVE when offered, otherwise
+    /// COPY + \\Deleted + UID EXPUNGE of that message only. Never a folder-wide EXPUNGE.
+    func move(_ m: StoredMessage, toPath target: String) async throws {
+        try await withInteractive(selecting: m.folderPath, validity: m.uidValidity) { conn in
+            let caps = await conn.capabilities
+            let uid = "\(m.uid)"
+            if caps.contains("MOVE") {
+                try await conn.move(uids: uid, to: target)
+            } else {
+                try await conn.copy(uids: uid, to: target)
+                try await conn.markDeleted(uids: uid)
+                if caps.contains("UIDPLUS") { try await conn.expunge(uids: uid) }
+            }
+        }
+    }
+
     func invalidateInteractive() async {
         let old = interactiveConn
         interactiveConn = nil
