@@ -54,7 +54,9 @@ extension MailService {
         submitting.insert(id)
         defer { submitting.remove(id) }
         try await store.discardDraft(id: id)
+        try? await store.aiDraftDiscarded(id)
         retireDraft(id)
+        emit(.aiActivityChanged)
     }
 
     func retireDraft(_ id: UUID) {

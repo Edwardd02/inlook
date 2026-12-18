@@ -54,4 +54,63 @@ struct L10nTests {
         #expect(defaults.string(forKey: L10n.preferenceKey) == "system")
         #expect(defaults.persistentDomain(forName: name)?["AppleLanguages"] == nil)
     }
+
+    /// Every literal passed to `L10n.tr` in the sources has an entry in all three languages.
+    @Test func everyInterfaceStringIsTranslated() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appendingPathComponent("Sources")
+        var keys: [String: String] = [:]
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
+        #expect(files.count > 50)
+        for file in files {
+            for key in Self.literals(in: try String(contentsOf: file, encoding: .utf8)) { keys[key] = file.lastPathComponent }
+        }
+        #expect(keys.count > 400)
+        for language in ["en", "ja", "zh-Hans"] {
+            let table = sources.appendingPathComponent("MyMailCore/Resources/\(language).lproj/Localizable.strings")
+            let entries = try #require(NSDictionary(contentsOf: table) as? [String: String])
+            let missing = keys.keys.filter { entries[$0] == nil }.sorted()
+            #expect(missing.isEmpty, "\(language) is missing \(missing.prefix(10).map { "\($0) (\(keys[$0]!))" })")
+        }
+    }
+
+    /// The keys `L10n.tr("…")` produces: interpolations become {0}, {1}, …
+    static func literals(in source: String) -> [String] {
+        var out: [String] = []
+        let chars = Array(source)
+        let token = Array("L10n.tr(\"")
+        var i = 0
+        while i + token.count <= chars.count {
+            guard Array(chars[i..<(i + token.count)]) == token else { i += 1; continue }
+            var k = i + token.count
+            var key = ""
+            var index = 0
+            while k < chars.count, chars[k] != "\"" {
+                if chars[k] == "\\", k + 1 < chars.count {
+                    let next = chars[k + 1]
+                    if next == "(" {
+                        var depth = 1
+                        k += 2
+                        while k < chars.count, depth > 0 {
+                            if chars[k] == "(" { depth += 1 } else if chars[k] == ")" { depth -= 1 }
+                            k += 1
+                        }
+                        key += "{\(index)}"
+                        index += 1
+                        continue
+                    }
+                    key += next == "n" ? "\n" : String(next)
+                    k += 2
+                    continue
+                }
+                key.append(chars[k])
+                k += 1
+            }
+            out.append(key)
+            i = k + 1
+        }
+        return out
+    }
 }

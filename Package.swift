@@ -7,15 +7,23 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .executable(name: "inlook", targets: ["inlook"]),
+        .executable(name: "inlook-mcp", targets: ["inlook-mcp"]),
     ],
     targets: [
         .target(
             name: "CSMTP",
             linkerSettings: [.linkedLibrary("curl")]
         ),
+        // Shared by the app and the stdio helper: socket path, line framing, peer checks (spec 008).
+        .target(name: "InlookBridge"),
+        .executableTarget(
+            name: "inlook-mcp",
+            dependencies: ["InlookBridge"],
+            path: "Sources/inlook-mcp"
+        ),
         .target(
             name: "MyMailCore",
-            dependencies: ["CSMTP"],
+            dependencies: ["CSMTP", "InlookBridge"],
             path: "Sources/MyMailCore",
             resources: [.process("Resources")],
             linkerSettings: [.linkedLibrary("sqlite3")]
@@ -26,6 +34,7 @@ let package = Package(
             path: "Sources/inlook"
         ),
         .testTarget(name: "InlookTests", dependencies: ["inlook"]),
+        .testTarget(name: "InlookBridgeTests", dependencies: ["InlookBridge", "inlook-mcp"]),
         .testTarget(
             name: "MyMailCoreTests",
             dependencies: ["MyMailCore"],

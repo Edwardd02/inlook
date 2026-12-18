@@ -36,6 +36,8 @@ extension MailStore {
                     try db.run("DELETE FROM arrival_pending WHERE message_id=?", [.int(id)])
                 }
             }
+            // An AI junk move of this message is now done (spec 008 data-model.md 状态).
+            try completeAIMove(source: source, mapping: mapping)
             try db.run("DELETE FROM message WHERE id=?", [.int(source.summary.id)])
         }
     }

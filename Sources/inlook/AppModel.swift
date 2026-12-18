@@ -5,11 +5,13 @@ import MyMailCore
 
 enum SidebarItem: Hashable {
     case allInboxes, drafts
+    /// AI 操作记录 (spec 008 contracts/ui.md).
+    case aiActivity
     case folder(String, FolderRole)
 
     var scope: Scope {
         switch self {
-        case .allInboxes, .drafts: return .allInboxes
+        case .allInboxes, .drafts, .aiActivity: return .allInboxes
         case .folder(let id, let role): return .folder(id, role)
         }
     }
@@ -41,6 +43,7 @@ final class AppModel {
         }
     }
     let attention = AttentionController()
+    let ai = AIAccessController()
     var openMainWindow: (() -> Void)?
     private var started = false
     private var eventTask: Task<Void, Never>?
@@ -59,6 +62,8 @@ final class AppModel {
     var preparingReply: Int64?
     var openComposer: ((UUID) -> Void)?
     var draftSelection: UUID?
+    /// The batch shown in the AI activity detail column.
+    var aiBatchSelection: Int64?
     var draftRequest = 0
     var statuses: [String: SyncStatus] = [:]
     var unread = UnreadCounts() { didSet { attention.updateBadge(unread.total) } }
@@ -87,13 +92,17 @@ final class AppModel {
             service = nil
             startupError = L10n.tr("无法打开本地邮件数据库：\(error.localizedDescription)")
         }
+        // AI clients may start inlook in the background (spec 008 R804): listen without waiting for a window.
+        if let service {
+            Task { [ai] in await ai.start(service: service) }
+        }
     }
 
     var scope: Scope {
         let item = sidebarSelection ?? .allInboxes
         guard category == .other else { return item.scope }
         switch item {
-        case .allInboxes, .drafts: return .other(nil)
+        case .allInboxes, .drafts, .aiActivity: return .other(nil)
         case .folder(let id, .inbox): return .other(id)
         case .folder: return item.scope
         }
@@ -107,7 +116,7 @@ final class AppModel {
 
     func unreadCount(for category: MailCategory) -> Int {
         switch sidebarSelection ?? .allInboxes {
-        case .drafts: return 0
+        case .drafts, .aiActivity: return 0
         case .allInboxes: return category == .primary ? unread.total : unread.other
         case .folder(let id, _): return (category == .primary ? unread.byAccount[id] : unread.otherByAccount[id]) ?? 0
         }
@@ -163,6 +172,10 @@ final class AppModel {
             updateStorage()
         case .accountsChanged:
             Task { await reloadAccounts() }
+        case .draftsChanged:
+            Task { await loadDrafts() }
+        case .aiActivityChanged:
+            ai.activityChanged()
         }
     }
 
@@ -223,7 +236,9 @@ final class AppModel {
 
     func sidebarChanged() {
         draftSelection = nil
+        aiBatchSelection = nil
         if sidebarSelection == .drafts { Task { await loadDrafts() } }
+        if sidebarSelection == .aiActivity { ai.markViewed() }
         messages = []
         selectedMessageID = nil
         reload()

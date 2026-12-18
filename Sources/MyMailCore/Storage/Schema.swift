@@ -2,7 +2,7 @@ import Foundation
 
 /// Tables from data-model.md. Constraints mirror the field rules documented there.
 enum Schema {
-    static let version = 6
+    static let version = 7
 
     static func create(in db: SQLiteDatabase) throws {
         try db.execute("""
@@ -87,6 +87,7 @@ enum Schema {
         try db.transaction {
             try addAuthColumn(in: db)
             try addComposeStorage(in: db)
+            try addAIStorage(in: db)
             try db.execute("""
                 CREATE TABLE IF NOT EXISTS mail_pin(message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,created_at REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS moved_attention(folder_id INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,validity INTEGER NOT NULL,uid INTEGER NOT NULL,pinned_at REAL,PRIMARY KEY(folder_id,validity,uid));
@@ -151,6 +152,74 @@ enum Schema {
             CREATE INDEX IF NOT EXISTS draft_updated ON compose_draft(updated_at DESC, id);
             CREATE INDEX IF NOT EXISTS draft_account ON compose_draft(account_id);
             """)
+    }
+
+    /// v6 → v7 (spec 008 data-model.md): AI access settings, the AI activity log, read summaries, AI draft marks.
+    private static func addAIStorage(in db: SQLiteDatabase) throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS ai_access(
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+                can_read INTEGER NOT NULL DEFAULT 1 CHECK(can_read IN (0, 1)),
+                can_draft INTEGER NOT NULL DEFAULT 0 CHECK(can_draft IN (0, 1)),
+                can_move_junk INTEGER NOT NULL DEFAULT 0 CHECK(can_move_junk IN (0, 1)),
+                last_viewed_activity_at REAL,
+                ever_enabled INTEGER NOT NULL DEFAULT 0 CHECK(ever_enabled IN (0, 1)));
+            INSERT OR IGNORE INTO ai_access(id) VALUES(1);
+            CREATE TABLE IF NOT EXISTS ai_access_account(
+                account_id TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS ai_batch(
+                id INTEGER PRIMARY KEY,
+                created_at REAL NOT NULL,
+                client_name TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('junk', 'draft')));
+            CREATE INDEX IF NOT EXISTS ai_batch_created ON ai_batch(created_at);
+            CREATE TABLE IF NOT EXISTS ai_item(
+                id INTEGER PRIMARY KEY,
+                batch_id INTEGER NOT NULL REFERENCES ai_batch(id) ON DELETE CASCADE,
+                account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                sender TEXT NOT NULL DEFAULT '',
+                sender_name TEXT NOT NULL DEFAULT '',
+                subject TEXT NOT NULL DEFAULT '',
+                category TEXT CHECK(category IN ('spam', 'marketing')),
+                reason TEXT,
+                source_folder_id INTEGER,
+                source_validity INTEGER,
+                source_uid INTEGER,
+                message_id_header TEXT,
+                local_message_id INTEGER,
+                dest_validity INTEGER,
+                dest_uid INTEGER,
+                rule_added INTEGER NOT NULL DEFAULT 0 CHECK(rule_added IN (0, 1)),
+                draft_id TEXT,
+                state TEXT NOT NULL CHECK(state IN ('pending', 'done', 'undone', 'unrecoverable',
+                                                    'created', 'updated', 'user_edited', 'discarded')),
+                updated_at REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS ai_item_batch ON ai_item(batch_id);
+            CREATE INDEX IF NOT EXISTS ai_item_sender ON ai_item(account_id, sender);
+            CREATE INDEX IF NOT EXISTS ai_item_message ON ai_item(local_message_id) WHERE local_message_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS ai_item_draft ON ai_item(draft_id) WHERE draft_id IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS ai_read_day(
+                day TEXT NOT NULL,
+                client_name TEXT NOT NULL,
+                request_kind TEXT NOT NULL CHECK(request_kind IN ('list_accounts', 'search', 'get_message')),
+                requests INTEGER NOT NULL DEFAULT 0,
+                messages INTEGER NOT NULL DEFAULT 0,
+                last_at REAL NOT NULL,
+                PRIMARY KEY(day, client_name, request_kind));
+            -- A message that disappears without being moved can no longer be found from its AI record.
+            CREATE TRIGGER IF NOT EXISTS ai_item_message_gone AFTER DELETE ON message BEGIN
+                UPDATE ai_item SET local_message_id = NULL,
+                    state = CASE WHEN state = 'pending' THEN 'unrecoverable' ELSE state END
+                    WHERE local_message_id = old.id;
+            END;
+            """)
+        if try db.scalar("SELECT COUNT(*) FROM pragma_table_info('compose_draft') WHERE name = 'ai_client'") == 0 {
+            try db.execute("""
+                ALTER TABLE compose_draft ADD COLUMN ai_client TEXT;
+                ALTER TABLE compose_draft ADD COLUMN ai_editable INTEGER NOT NULL DEFAULT 0 CHECK(ai_editable IN (0, 1));
+                """)
+        }
     }
 
     /// Folder table DDL; `roles` lists the allowed values of `role` (data-model.md Folder.role).

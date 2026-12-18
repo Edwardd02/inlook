@@ -145,4 +145,79 @@ struct MigrationTests {
         #expect(try db.scalar("PRAGMA user_version") == 3)
         #expect(try db.scalar("SELECT COUNT(*) FROM pragma_table_info('message') WHERE name = 'reply_context'") == 0)
     }
+
+    // MARK: v6 → v7（spec 008 data-model.md）
+
+    /// Builds a v6 database: no AI tables and no AI columns on compose_draft.
+    private func makeV6(at path: String) throws {
+        let db = try SQLiteDatabase(path: path)
+        try Schema.create(in: db)
+        try db.execute("""
+            DROP TRIGGER ai_item_message_gone;
+            DROP TABLE ai_read_day; DROP TABLE ai_item; DROP TABLE ai_batch;
+            DROP TABLE ai_access_account; DROP TABLE ai_access;
+            ALTER TABLE compose_draft DROP COLUMN ai_editable;
+            ALTER TABLE compose_draft DROP COLUMN ai_client;
+            INSERT INTO account(id, email, display_name, provider, host, port, username, created_at, auth)
+              VALUES('a', 'me@x.com', 'Me', 'custom', 'imap.x.com', 993, 'me@x.com', 0, 'password');
+            INSERT INTO folder(id, account_id, role, path, display_name, uid_validity, max_uid, phase)
+              VALUES(1, 'a', 'inbox', 'INBOX', '收件箱', 12, 42, 'complete');
+            INSERT INTO message(id, folder_id, uid, date, subject) VALUES(7, 1, 42, 0, '保留邮件');
+            INSERT INTO spam_sender(address, added_at) VALUES('ads@shop.com', 0);
+            PRAGMA user_version = 6;
+            """)
+    }
+
+    @Test func v6GainsAIStorageOffByDefaultKeepingMail() async throws {
+        let path = makeTempDirectory().appendingPathComponent("mail.sqlite").path
+        try makeV6(at: path)
+        for _ in 0..<2 {
+            let store = try MailStore(path: path)
+            #expect(try await store.schemaVersion() == 7)
+            let settings = try await store.aiAccessSettings()
+            #expect(settings == AIAccessSettings())
+            #expect(!settings.enabled && settings.canRead && !settings.canDraft && !settings.canMoveJunk && settings.accounts.isEmpty)
+            #expect(try await store.message(id: 7)?.summary.subject == "保留邮件")
+            #expect(try await store.spamSenders().map(\.address) == ["ads@shop.com"])
+            #expect(try await store.rowCount("ai_batch") == 0)
+            #expect(try await store.aiDraftClients().isEmpty)
+        }
+    }
+
+    @Test func aiRecordsFollowAccountsAndMessages() async throws {
+        let path = makeTempDirectory().appendingPathComponent("mail.sqlite").path
+        try makeV6(at: path)
+        let store = try MailStore(path: path)
+        try await store.setAIAccount("a", open: true)
+        try await store.setAIAccount("missing", open: true) // unknown accounts are ignored
+        #expect(try await store.aiAccessSettings().accounts == ["a"])
+        let batch = try await store.insertAIBatch(.junk, client: "Claude", at: .now)
+        let source = AIJunkSource(messageID: 7, accountID: "a", folderID: 1, validity: 12, uid: 42, messageIDHeader: nil,
+                                  sender: "Promo@Shop.com", senderName: "Shop", subject: "保留邮件")
+        let begun = try await store.beginAIJunkItem(batch: batch, source: source, category: .marketing, reason: String(repeating: "很", count: 400), at: .now)
+        #expect(begun.ruleAdded)
+        #expect(try await store.spamSenders().map(\.address).contains("promo@shop.com"))
+        let item = try #require(try await store.aiActivity().first?.items.first)
+        #expect(item.reason?.count == 280)
+        #expect(item.state == .pending)
+        // A pending message that vanishes can no longer be undone.
+        try await store.deleteMessage(id: 7)
+        #expect(try await store.aiItemState(begun.item) == .unrecoverable)
+        // Removing the account removes its records.
+        try await store.deleteAccount("a")
+        #expect(try await store.rowCount("ai_item") == 0)
+        #expect(try await store.rowCount("ai_access_account") == 0)
+        try await store.pruneAIRecords()
+        #expect(try await store.rowCount("ai_batch") == 0)
+    }
+
+    @Test func v6MigrationFailureRollsBack() throws {
+        let path = makeTempDirectory().appendingPathComponent("mail.sqlite").path
+        try makeV6(at: path)
+        let db = try SQLiteDatabase(path: path)
+        try db.execute("CREATE TABLE ai_batch(unrelated TEXT)")
+        #expect(throws: DatabaseError.self) { try Schema.create(in: db) }
+        #expect(try db.scalar("PRAGMA user_version") == 6)
+        #expect(try db.scalar("SELECT COUNT(*) FROM pragma_table_info('compose_draft') WHERE name = 'ai_client'") == 0)
+    }
 }

@@ -12,6 +12,7 @@
 | can_draft | INTEGER | 默认 0；`can_draft=1` 要求 `can_read=1` |
 | can_move_junk | INTEGER | 默认 0；`can_move_junk=1` 要求 `can_read=1` |
 | last_viewed_activity_at | REAL NULL | 用于“新操作数量”徽标（FR-822） |
+| ever_enabled | INTEGER | 0/1，默认 0；曾开启过 AI 访问后为 1，侧边栏据此显示“AI 操作”入口（实施时补充） |
 
 ## AIAccessAccount（`ai_access_account`）
 
@@ -83,7 +84,9 @@
 ```
 
 - `pending`：已写入现有 `pending_move` 队列；同步完成时由移动完成回调更新为 `done` 并填写映射。
-- 用户在 inlook 里对同一邮件手动“不是垃圾邮件”，或在设置中删除该发件人规则时，相关项更新为 `undone`（FR-821 的“同步显示为已还原”）。
+- 用户在 inlook 里对同一邮件手动“不是垃圾邮件”时，相关项更新为 `undone`（FR-821 的“同步显示为已还原”），该发件人的 `rule_added` 置 0。
+- 用户在设置中删除发件人规则时（实施时调整）：只把该发件人所有项的 `rule_added` 置 0，状态不变——邮件仍在垃圾箱，撤销仍可把它移回，但撤销不会再动这条已被用户处理过的规则。
+- 账号没有垃圾箱时只记住发件人，项直接为 `done` 并以 `dest_validity = 0, dest_uid = 0` 标记“仅规则”；撤销只移除规则（若勾选）。
 - 草稿项状态：`created` → `updated`（AI 再次修改）→ `user_edited`（用户打开/编辑后，AI 不能再改）或 `discarded`（用户丢弃）。
 
 ### 发件人规则移除条件（R809）

@@ -114,12 +114,15 @@ struct ContentView: View {
         } content: {
             Group {
                 if model.sidebarSelection == .drafts { DraftListView() }
+                else if model.sidebarSelection == .aiActivity { AIActivityListView() }
                 else { MessageListView() }
             }
             .navigationSplitViewColumnWidth(min: 280, ideal: columns.list)
         } detail: {
             Group {
-                if let id = model.selectedMessageID {
+                if model.sidebarSelection == .aiActivity {
+                    AIBatchDetailView(batchID: model.aiBatchSelection)
+                } else if let id = model.selectedMessageID {
                     ReaderView(messageID: id).id(id)
                 } else {
                     ContentUnavailableView(L10n.tr("选择一封邮件阅读"), systemImage: "envelope.open")

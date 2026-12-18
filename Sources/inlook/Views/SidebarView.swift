@@ -15,6 +15,12 @@ struct SidebarView: View {
                 Label(L10n.tr("草稿"), systemImage: "doc.text")
                     .badge(model.drafts.count)
                     .tag(SidebarItem.drafts)
+                // Shown once AI access has been turned on (spec 008 contracts/ui.md).
+                if model.ai.settings.everEnabled || !model.ai.activity.isEmpty {
+                    Label(L10n.tr("AI 操作"), systemImage: "sparkles")
+                        .badge(model.sidebarSelection == .aiActivity ? 0 : model.ai.newActivity)
+                        .tag(SidebarItem.aiActivity)
+                }
             }
             ForEach(model.accounts) { account in
                 Section {

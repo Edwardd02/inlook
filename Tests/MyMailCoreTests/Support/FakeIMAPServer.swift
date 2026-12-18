@@ -216,6 +216,10 @@ final class FakeIMAPServer: @unchecked Sendable {
         lock.withLock { mailbox(path)!.messages.removeAll { $0.uid == uid } }
     }
 
+    func removeAll(in path: String) {
+        lock.withLock { mailbox(path)!.messages.removeAll() }
+    }
+
     func setSeen(uid: UInt32, in path: String = "INBOX", _ seen: Bool) {
         lock.withLock {
             let box = mailbox(path)!

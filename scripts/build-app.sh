@@ -4,11 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 swift build "$@" -c release --product inlook
+swift build "$@" -c release --product inlook-mcp
 
 APP=build/inlook.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(swift build "$@" -c release --show-bin-path)/inlook" "$APP/Contents/MacOS/inlook"
+# AI 客户端以 stdio 启动的转发程序（spec 008 contracts/bridge.md）
+cp "$(swift build "$@" -c release --show-bin-path)/inlook-mcp" "$APP/Contents/MacOS/inlook-mcp"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/inlook.icns "$APP/Contents/Resources/inlook.icns"
 # SwiftPM's Bundle.module looks for this resource bundle inside Bundle.main.
@@ -52,9 +55,12 @@ if [ -z "$IDENTITY" ]; then
   IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 "Apple Development" | sed -E 's/^ *[0-9]+\) ([0-9A-F]+) .*/\1/' || true)
 fi
 if [ -n "$IDENTITY" ]; then
+  # 包内的辅助程序要先单独签名，再签整个应用
+  codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/MacOS/inlook-mcp" >/dev/null
   codesign --force --options runtime --sign "$IDENTITY" "$APP" >/dev/null
   echo "已使用 Apple Development 证书签名"
 else
+  codesign --force --sign - "$APP/Contents/MacOS/inlook-mcp" >/dev/null
   codesign --force --sign - "$APP" >/dev/null
   echo "提示：未找到 Apple Development 证书，已使用临时签名；每次重新编译后钥匙串都会再次询问是否允许访问。"
 fi

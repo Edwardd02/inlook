@@ -13,6 +13,13 @@ struct DraftListView: View {
                         Text(addresses.isEmpty ? L10n.tr("未填写公开收件人") : addresses)
                             .fontWeight(.medium)
                         Spacer()
+                        if let client = model.ai.draftClients[item.id] {
+                            Text(verbatim: "AI")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                .help(L10n.tr("由 \(client) 起草"))
+                        }
                         if item.hasAttachments { Image(systemName: "paperclip") }
                         Text(item.updatedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
                     }

@@ -107,7 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let model else { return .terminateNow }
         Task { @MainActor in
             let saved = await model.flushDrafts()
-            if saved { await model.attention.stop() }
+            if saved {
+                await model.attention.stop()
+                await model.ai.stop()
+            }
             sender.reply(toApplicationShouldTerminate: saved)
         }
         return .terminateLater

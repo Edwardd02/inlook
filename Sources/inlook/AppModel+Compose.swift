@@ -62,6 +62,8 @@ extension AppModel {
         }
         Task {
             do {
+                // Opening an AI draft hands it over to the user (spec 008 FR-816).
+                await service.lockAIDraft(id)
                 guard let draft = try await service.draft(id: id) else { await loadDrafts(); return }
                 let original = draft.kind.isReply ? await service.originalID(for: draft) : nil
                 guard draftSelection == id, sidebarSelection == .drafts else { return }

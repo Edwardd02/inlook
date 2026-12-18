@@ -9,8 +9,9 @@ struct SettingsView: View {
             AccountsSettings().tabItem { Label(L10n.tr("账号"), systemImage: "person.crop.circle") }
             StorageSettings().tabItem { Label(L10n.tr("存储"), systemImage: "internaldrive") }
             SpamSendersSettings().tabItem { Label(L10n.tr("垃圾发件人"), systemImage: "hand.raised") }
+            AISettingsView().tabItem { Label(L10n.tr("AI 访问"), systemImage: "sparkles") }
         }
-        .frame(width: 740, height: 460)
+        .frame(width: 740, height: 560)
     }
 }
 

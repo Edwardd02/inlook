@@ -139,6 +139,10 @@ public enum MailEvent: Sendable {
     case messagesChanged(String)
     case backfillProgress(String, FolderRole, synced: Int, total: Int)
     case accountsChanged
+    /// The AI activity log changed (spec 008): a batch was added, finished or undone.
+    case aiActivityChanged
+    /// Drafts were added or changed outside the editor (an AI draft, spec 008).
+    case draftsChanged
 }
 
 /// Everything the service needs from the outside world; tests substitute fakes.
@@ -503,25 +507,48 @@ public actor MailService {
     public func markNotSpam(_ id: Int64) async throws {
         guard let m = try await store.message(id: id) else { throw MailError.messageNotFound }
         try await store.removeSpamSender(m.summary.fromAddress)
+        // A junk move still waiting for the server must not happen after all.
+        if m.summary.folderRole == .inbox { try? await store.clearMove(messageID: m.summary.id) }
+        try? await store.aiMessageRestoredByUser(m)
+        try? await store.aiSenderRuleRemovedByUser(m.summary.fromAddress)
         emit(.messagesChanged(m.summary.accountID))
+        emit(.aiActivityChanged)
         guard m.summary.folderRole == .junk,
               let inbox = try await store.folders(accountID: m.summary.accountID).first(where: { $0.role == .inbox }) else { return }
         await moveOnServer(m, to: inbox)
     }
 
-    private func moveOnServer(_ m: StoredMessage, to target: FolderState) async {
+    enum MoveOutcome: Sendable, Equatable {
+        case moved, queued, gone
+        /// The account has no folder with that role.
+        case noFolder
+    }
+
+    /// Moves one message to the account's folder with that role, queueing it when the server is unreachable.
+    /// Used by the AI junk service (spec 008), which refreshes once per batch.
+    @discardableResult
+    func moveMessage(_ m: StoredMessage, to role: FolderRole) async -> MoveOutcome {
+        guard let target = try? await store.folders(accountID: m.summary.accountID).first(where: { $0.role == role }) else { return .noFolder }
+        return await moveOnServer(m, to: target, refreshAfter: false)
+    }
+
+    @discardableResult
+    private func moveOnServer(_ m: StoredMessage, to target: FolderState, refreshAfter: Bool = true) async -> MoveOutcome {
         let accountID = m.summary.accountID
         do {
             let session = try await session(for: accountID)
             let mapping = try await session.move(m, toPath: target.path)
             try await store.finishMove(m, to: target, mapping: mapping)
             emit(.messagesChanged(accountID))
-            refresh(accountID) // bring in the moved copy
+            if refreshAfter { refresh(accountID) } // bring in the moved copy
+            return .moved
         } catch MailError.messageNotFound {
             try? await store.deleteMessage(id: m.summary.id)
             emit(.messagesChanged(accountID))
+            return .gone
         } catch {
             try? await store.queueMove(messageID: m.summary.id, to: target.role)
+            return .queued
         }
     }
 
@@ -531,6 +558,7 @@ public actor MailService {
 
     public func removeSpamSender(_ address: String) async {
         try? await store.removeSpamSender(address)
+        try? await store.aiSenderRuleRemovedByUser(address)
         for a in await accounts() { emit(.messagesChanged(a.id)) }
     }
 

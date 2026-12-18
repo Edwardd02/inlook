@@ -151,6 +151,7 @@ struct MessageListView: View {
         let suffix = model.showsCategoryPicker && model.category == .other ? L10n.tr(" · 其它") : ""
         switch model.sidebarSelection ?? .allInboxes {
         case .drafts: return L10n.tr("草稿")
+        case .aiActivity: return L10n.tr("AI 操作")
         case .allInboxes: return L10n.tr("全部收件箱") + suffix
         case .folder(let id, let role): return (role == .sent ? L10n.tr("已发送") : L10n.tr("收件箱")) + suffix + " · " + (model.account(id)?.email ?? "")
         }
