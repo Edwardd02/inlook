@@ -38,6 +38,12 @@ enum IMAPArg: Equatable {
 
 /// One IMAP session over a transport. Commands run one at a time (actor isolation); each has a watchdog
 /// that closes the transport when it fires, so a silent server can never hang the app (research.md R9).
+struct UIDCopyMapping: Sendable, Equatable {
+    let validity: UInt32
+    let source: UInt32
+    let destination: UInt32
+}
+
 actor IMAPConnection {
     private let transport: any Transport
     private let logger: (@Sendable (String) -> Void)?
@@ -49,6 +55,9 @@ actor IMAPConnection {
     private(set) var selectedValidity: UInt32?
     private(set) var isClosed = false
     private let defaultTimeout: Duration
+    private var idleActive = false
+    private var idleDone = false
+    private var copyMapping: UIDCopyMapping?
 
     init(transport: any Transport, defaultTimeout: Duration = .seconds(60), logger: (@Sendable (String) -> Void)? = nil) {
         self.transport = transport
@@ -103,6 +112,8 @@ actor IMAPConnection {
     @discardableResult
     func command(_ args: [IMAPArg], timeout: Duration? = nil) async throws -> [[UInt8]] {
         guard !isClosed else { throw IMAPError.closed }
+        guard !idleActive else { throw IMAPError.protocolError(L10n.tr("监听连接不能同时执行命令")) }
+        copyMapping = nil
         tagCounter += 1
         let tag = "A\(tagCounter)"
         return try await withWatchdog(timeout ?? defaultTimeout) { try await self.run(tag: tag, args: args) }
@@ -135,7 +146,7 @@ actor IMAPConnection {
                     while remaining > 0 {
                         let count = Int(min(remaining, 64 * 1024))
                         guard let data = try file.read(upToCount: count), !data.isEmpty else {
-                            throw IMAPError.protocolError("邮件文件不完整")
+                            throw IMAPError.protocolError(L10n.tr("邮件文件不完整"))
                         }
                         try await sendRaw(Array(data))
                         remaining -= UInt64(data.count)
@@ -171,6 +182,7 @@ actor IMAPConnection {
                 let upper = rest.uppercased()
                 if upper == "OK" || upper.hasPrefix("OK ") {
                     absorbCapabilities(from: rest)
+                    captureCopyMapping(rest)
                     return untagged
                 }
                 if upper.hasPrefix("NO") { throw IMAPError.no(Self.statusText(rest, word: "NO")) }
@@ -178,6 +190,7 @@ actor IMAPConnection {
             }
             if line.first == UInt8(ascii: "+") { continue }
             noteUntagged(line)
+            captureCopyMapping(String(decoding: line, as: UTF8.self))
             untagged.append(line)
         }
     }
@@ -197,6 +210,55 @@ actor IMAPConnection {
         }
     }
 
+    /// Dedicated listener only. DONE is sent only after the server accepts IDLE; the tagged
+    /// completion is fully consumed before the next command. Quiet sessions renew before 29 min.
+    func idle(for duration: Duration = .seconds(25 * 60)) async throws -> Bool {
+        guard !isClosed, !idleActive else { throw IMAPError.closed }
+        idleActive = true; idleDone = false
+        defer { idleActive = false }
+        tagCounter += 1
+        let tag = "A\(tagCounter)"
+        let transport = self.transport
+        return try await withTaskCancellationHandler {
+            try await withWatchdog(duration + defaultTimeout) {
+                try await self.sendRaw(Array("\(tag) IDLE\r\n".utf8))
+                var changed = false
+                while true {
+                    let line = String(decoding: try await self.readResponse(), as: UTF8.self)
+                    if line.hasPrefix("+") { break }
+                    if line.hasPrefix(tag + " ") { throw IMAPError.no(L10n.tr("服务器未接受即时监听")) }
+                    if line.uppercased().hasPrefix("* BYE") { throw IMAPError.closed }
+                    changed = changed || Self.isMailboxChange(line)
+                }
+                let timer = Task { [weak self] in
+                    do { try await Task.sleep(for: duration); try await self?.finishIdle() } catch {}
+                }
+                defer { timer.cancel() }
+                if changed { try await self.finishIdle() }
+                while true {
+                    let line = String(decoding: try await self.readResponse(), as: UTF8.self)
+                    if line.hasPrefix(tag + " ") {
+                        guard line.uppercased().hasPrefix(tag + " OK") else { throw IMAPError.no(L10n.tr("即时监听已被服务器关闭")) }
+                        return changed
+                    }
+                    if line.uppercased().hasPrefix("* BYE") { throw IMAPError.closed }
+                    if Self.isMailboxChange(line) { changed = true; try await self.finishIdle() }
+                }
+            }
+        } onCancel: { transport.close() }
+    }
+
+    private func finishIdle() async throws {
+        guard idleActive, !idleDone, !isClosed else { return }
+        idleDone = true
+        try await sendRaw(Array("DONE\r\n".utf8))
+    }
+
+    private static func isMailboxChange(_ line: String) -> Bool {
+        let words = line.uppercased().split(separator: " ")
+        return words.count >= 3 && words[0] == "*" && ["EXISTS", "EXPUNGE", "FETCH"].contains(words[2])
+    }
+
     // MARK: Convenience commands
 
     func login(username: String, password: String) async throws {
@@ -208,6 +270,7 @@ actor IMAPConnection {
     /// The command line is never logged with its argument.
     func authenticateXOAUTH2(user: String, accessToken: String) async throws {
         guard !isClosed else { throw IMAPError.closed }
+        guard !idleActive else { throw IMAPError.protocolError(L10n.tr("监听连接不能同时执行命令")) }
         tagCounter += 1
         let tag = "A\(tagCounter)"
         let sasl = Self.xoauth2(user: user, accessToken: accessToken)
@@ -295,8 +358,8 @@ actor IMAPConnection {
             if let v = Self.code("UIDNEXT", in: line) { m.uidNext = UInt32(v) }
             if let v = Self.code("HIGHESTMODSEQ", in: line) { m.highestModSeq = UInt64(v) }
         }
-        guard hasCount else { throw IMAPError.protocolError("服务器未返回邮件数量") }
-        guard m.uidValidity != 0 else { throw IMAPError.protocolError("服务器未提供有效的 UIDVALIDITY") }
+        guard hasCount else { throw IMAPError.protocolError(L10n.tr("服务器未返回邮件数量")) }
+        guard m.uidValidity != 0 else { throw IMAPError.protocolError(L10n.tr("服务器未提供有效的 UIDVALIDITY")) }
         selected = path
         selectedValidity = m.uidValidity
         return m
@@ -319,12 +382,12 @@ actor IMAPConnection {
             found = true
             for token in parts.dropFirst(2) {
                 guard let uid = UInt32(token), uid > 0 else {
-                    throw IMAPError.protocolError("服务器返回了无效的邮件编号")
+                    throw IMAPError.protocolError(L10n.tr("服务器返回了无效的邮件编号"))
                 }
                 out.append(uid)
             }
         }
-        guard found else { throw IMAPError.protocolError("服务器未返回 SEARCH 结果") }
+        guard found else { throw IMAPError.protocolError(L10n.tr("服务器未返回 SEARCH 结果")) }
         return out
     }
 
@@ -341,12 +404,25 @@ actor IMAPConnection {
         try await command("UID STORE \(set) \(seen ? "+" : "-")FLAGS.SILENT (\\Seen)", timeout: .seconds(120))
     }
 
-    func move(uids set: String, to path: String) async throws {
+    @discardableResult
+    func move(uids set: String, to path: String) async throws -> UIDCopyMapping? {
         try await command([.atom("UID MOVE \(set)"), .string(path)])
+        return copyMapping
     }
 
-    func copy(uids set: String, to path: String) async throws {
+    @discardableResult
+    func copy(uids set: String, to path: String) async throws -> UIDCopyMapping? {
         try await command([.atom("UID COPY \(set)"), .string(path)])
+        return copyMapping
+    }
+
+    private func captureCopyMapping(_ line: String) {
+        guard let begin = line.range(of: "[COPYUID ", options: .caseInsensitive),
+              let end = line[begin.upperBound...].firstIndex(of: "]") else { return }
+        let parts = line[begin.upperBound..<end].split(separator: " ")
+        guard parts.count == 3, let validity = UInt32(parts[0]), let source = UInt32(parts[1]),
+              let destination = UInt32(parts[2]), validity > 0, source > 0, destination > 0 else { return }
+        copyMapping = UIDCopyMapping(validity: validity, source: source, destination: destination)
     }
 
     func markDeleted(uids set: String) async throws {
@@ -473,8 +549,12 @@ actor IMAPConnection {
         }
         defer { dog.cancel() }
         do {
-            return try await body()
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                return try await body()
+            } onCancel: { transport.close() }
         } catch {
+            if Task.isCancelled { isClosed = true; throw CancellationError() }
             if fired.isSet {
                 isClosed = true
                 throw IMAPError.timeout

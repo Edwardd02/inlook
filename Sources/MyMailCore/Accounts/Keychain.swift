@@ -14,17 +14,20 @@ public struct KeychainCredentialStore: CredentialStore {
     public init(service: String = "MyMail.IMAP") { self.service = service }
 
     public func setPassword(_ password: String, for accountID: String) throws {
-        deletePassword(for: accountID)
+        let match: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: accountID]
+        let updated = SecItemUpdate(match as CFDictionary, [kSecValueData: Data(password.utf8)] as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw MailError.invalidAccount(L10n.tr("无法更新钥匙串凭据（错误 \(updated)）")) }
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
             kSecAttrAccount: accountID,
-            kSecAttrLabel: "inlook 邮箱授权码",
+            kSecAttrLabel: L10n.tr("inlook 邮箱授权码"),
             kSecValueData: Data(password.utf8),
         ]
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
-            throw MailError.invalidAccount("无法把密码保存到钥匙串（错误 \(status)）")
+            throw MailError.invalidAccount(L10n.tr("无法把密码保存到钥匙串（错误 \(status)）"))
         }
     }
 
@@ -97,7 +100,7 @@ public struct GoogleGrant: Codable, Sendable, Equatable, CustomStringConvertible
     func validated() throws -> GoogleGrant {
         guard !refreshToken.isEmpty, !clientID.isEmpty, email.contains("@"),
               GoogleOAuthClient.grants(scope, GoogleOAuthConfig.mailScope) else {
-            throw MailError.googleSignInFailed("登录凭据不完整，无法保存")
+            throw MailError.googleSignInFailed(L10n.tr("登录凭据不完整，无法保存"))
         }
         return self
     }
@@ -124,12 +127,12 @@ public struct KeychainGoogleGrantStore: GoogleGrantStore {
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
             kSecAttrAccount: accountID,
-            kSecAttrLabel: "inlook Google 登录授权",
+            kSecAttrLabel: L10n.tr("inlook Google 登录授权"),
             kSecValueData: data,
         ]
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
-            throw MailError.invalidAccount("无法把 Google 登录授权保存到钥匙串（错误 \(status)）")
+            throw MailError.invalidAccount(L10n.tr("无法把 Google 登录授权保存到钥匙串（错误 \(status)）"))
         }
     }
 

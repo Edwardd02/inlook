@@ -35,10 +35,10 @@ actor GoogleTokenProvider {
     private func renew() async throws(MailError) -> AccessToken {
         if let renewal { return try await Self.value(of: renewal) }
         guard let client else {
-            throw .reauthRequired(.clientChanged, detail: "此版本的 inlook 没有配置 Google 登录")
+            throw .reauthRequired(.clientChanged, detail: L10n.tr("此版本的 inlook 没有配置 Google 登录"))
         }
         guard let grant = grants.grant(for: accountID) else {
-            throw .reauthRequired(.revoked, detail: "钥匙串中找不到 Google 登录授权")
+            throw .reauthRequired(.revoked, detail: L10n.tr("钥匙串中找不到 Google 登录授权"))
         }
         let task = Task { () async throws -> AccessToken in try await client.refresh(grant) }
         renewal = task

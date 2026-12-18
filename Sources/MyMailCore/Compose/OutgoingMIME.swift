@@ -4,9 +4,9 @@ enum OutgoingMIME {
     static func write(_ draft: ComposeDraft, sender: Account, recipients: Recipients,
                       directory: URL, file: URL) throws -> String {
         guard Mailbox.validEmail(sender.email), Mailbox.safeHeader(sender.displayName) else {
-            throw ComposeError.invalidField("发件人")
+            throw ComposeError.invalidField(L10n.tr("发件人"))
         }
-        guard Mailbox.safeHeader(draft.subject) else { throw ComposeError.invalidField("主题") }
+        guard Mailbox.safeHeader(draft.subject) else { throw ComposeError.invalidField(L10n.tr("主题")) }
         let domain = sender.email.split(separator: "@")[1]
         let id = "<\(UUID().uuidString)@\(domain)>"
         let boundary = "inlook-\(UUID().uuidString)"

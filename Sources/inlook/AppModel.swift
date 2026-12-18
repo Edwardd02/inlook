@@ -33,6 +33,17 @@ final class AppModel {
     var spamSenders: [SpamSender] = []
     var messages: [MessageSummary] = []
     var hasMore = false
+    var pinnedCount = 0
+    var pinsCollapsed = UserDefaults.standard.bool(forKey: "pinsCollapsed") {
+        didSet {
+            UserDefaults.standard.set(pinsCollapsed, forKey: "pinsCollapsed")
+            if pinsCollapsed != oldValue { messages = []; reload() }
+        }
+    }
+    let attention = AttentionController()
+    var openMainWindow: (() -> Void)?
+    private var started = false
+    private var eventTask: Task<Void, Never>?
     var searchText = ""
     var searchNote: String?
     private(set) var displayedQuery = ""
@@ -50,7 +61,7 @@ final class AppModel {
     var draftSelection: UUID?
     var draftRequest = 0
     var statuses: [String: SyncStatus] = [:]
-    var unread = UnreadCounts()
+    var unread = UnreadCounts() { didSet { attention.updateBadge(unread.total) } }
     var storage = StorageUsage(databaseBytes: 0, cacheBytes: 0)
     var showingAddAccount = false
     var searchFocusRequest = 0
@@ -74,7 +85,7 @@ final class AppModel {
             service = try MailService(directory: support, cacheDirectory: caches)
         } catch {
             service = nil
-            startupError = "无法打开本地邮件数据库：\(error.localizedDescription)"
+            startupError = L10n.tr("无法打开本地邮件数据库：\(error.localizedDescription)")
         }
     }
 
@@ -114,17 +125,20 @@ final class AppModel {
 
     /// Shows cached mail at once, then starts syncing and listens for events.
     func start() async {
-        guard let service else { return }
+        guard let service, !started else { return }
+        started = true
+        attention.open = { [weak self] account, target in self?.openNotification(account, target: target) }
         accounts = await service.accounts()
         if accounts.isEmpty { showingAddAccount = true }
         reload()
         updateStorage()
         await loadSpamSenders()
         await loadDrafts()
+        await attention.start(service: service)
         await service.startAutoRefresh()
         await service.refresh()
-        for await event in service.events {
-            handle(event)
+        eventTask = Task { [weak self] in
+            for await event in service.events { self?.handle(event) }
         }
     }
 
@@ -156,6 +170,7 @@ final class AppModel {
         guard let service else { return }
         accounts = await service.accounts()
         statuses = statuses.filter { account($0.key) != nil }
+        await attention.reconcileAccounts(Set(accounts.map(\.id)))
         if case .folder(let id, _) = sidebarSelection, account(id) == nil { sidebarSelection = .allInboxes }
         reload()
         updateStorage()
@@ -168,6 +183,7 @@ final class AppModel {
         reloadTask?.cancel()
         let scope = self.scope
         let query = searchText
+        let collapsed = pinsCollapsed
         let limit = query == displayedQuery ? max(Self.pageSize, messages.count) : Self.pageSize
         reloadTask = Task {
             if debounce > .zero {
@@ -175,7 +191,7 @@ final class AppModel {
                 if Task.isCancelled { return }
             }
             guard let service else { return }
-            let page = await service.messages(in: scope, matching: query, page: PageRequest(offset: 0, limit: limit))
+            let page = await service.messages(in: scope, matching: query, page: PageRequest(offset: 0, limit: limit), excludingPinned: collapsed)
             let counts = await service.unreadCounts()
             if Task.isCancelled { return }
             if sidebarSelection != .drafts, let id = selectedMessageID, !page.items.contains(where: { $0.id == id }) {
@@ -184,6 +200,7 @@ final class AppModel {
             displayedQuery = query
             messages = page.items
             hasMore = page.hasMore
+            pinnedCount = page.pinnedCount
             searchNote = page.searchNote
             unread = counts
         }
@@ -192,10 +209,10 @@ final class AppModel {
     func loadMore() {
         guard searchText == displayedQuery, hasMore, !loadingMore, let service else { return }
         loadingMore = true
-        let scope = self.scope, query = searchText, offset = messages.count
+        let scope = self.scope, query = searchText, offset = messages.count, collapsed = pinsCollapsed
         Task {
-            let page = await service.messages(in: scope, matching: query, page: PageRequest(offset: offset, limit: Self.pageSize))
-            if scope == self.scope && query == searchText && offset == messages.count {
+            let page = await service.messages(in: scope, matching: query, page: PageRequest(offset: offset, limit: Self.pageSize), excludingPinned: collapsed)
+            if scope == self.scope && query == searchText && offset == messages.count && collapsed == pinsCollapsed {
                 let existing = Set(messages.map(\.id))
                 messages += page.items.filter { !existing.contains($0.id) }
                 hasMore = page.hasMore
@@ -216,6 +233,49 @@ final class AppModel {
         messages = []
         selectedMessageID = nil
         reload()
+    }
+
+    func togglePin(_ id: Int64) {
+        guard let service, let message = messages.first(where: { $0.id == id }) else { return }
+        Task {
+            do { try await service.setPinned(id, message.pinnedAt == nil); reload() }
+            catch { composeNotice = L10n.tr("置顶未保存，请检查本机存储后重试。") }
+        }
+    }
+
+    func openNotification(_ accountID: String, target: MailNotificationTarget?) {
+        guard let service else { return }
+        Task {
+            guard await flushDrafts() else { return }
+            NSApp.activate()
+            openMainWindow?()
+            await reloadAccounts()
+            guard account(accountID) != nil else {
+                sidebarSelection = .allInboxes; composeNotice = L10n.tr("通知对应的账号已移除。"); reload(); return
+            }
+            sidebarSelection = .folder(accountID, .inbox)
+            category = .primary; searchText = ""; selectedMessageID = nil
+            reloadTask?.cancel()
+            var page = await service.messages(in: scope, matching: "", page: PageRequest(), excludingPinned: pinsCollapsed)
+            if let target, let selected = try? await service.notificationMessage(target) {
+                if selected.pinnedAt != nil { pinsCollapsed = false }
+                // Read pages until the target is reachable; target identity is checked by UIDVALIDITY/UID.
+                page = await service.messages(in: scope, matching: "", page: PageRequest(), excludingPinned: pinsCollapsed)
+                var found = page.items
+                while !found.contains(where: { $0.id == selected.id }), page.hasMore {
+                    page = await service.messages(in: scope, matching: "", page: PageRequest(offset: found.count), excludingPinned: pinsCollapsed)
+                    found += page.items
+                }
+                reloadTask?.cancel()
+                messages = found; pinnedCount = page.pinnedCount; hasMore = page.hasMore
+                if found.contains(where: { $0.id == selected.id }) { selectedMessageID = selected.id }
+                else { composeNotice = L10n.tr("通知对应的邮件已不在主要收件箱中。") }
+            } else {
+                messages = page.items; pinnedCount = page.pinnedCount; hasMore = page.hasMore
+                if target != nil { composeNotice = L10n.tr("通知对应的邮件已不存在，已打开收件箱。") }
+            }
+            displayedQuery = ""
+        }
     }
 
     // MARK: Mark all read (spec 002 US1)
@@ -338,7 +398,7 @@ final class AppModel {
         await added(account)
     }
 
-    private func added(_ account: Account) async {
+    func added(_ account: Account) async {
         guard let service else { return }
         accounts = await service.accounts()
         sidebarSelection = .allInboxes
@@ -348,6 +408,8 @@ final class AppModel {
 
     // MARK: Google sign-in (spec 003)
 
+    let microsoftSignIn = MicrosoftSignIn()
+    var waitingForMicrosoftAccountID: String?
     let googleSignIn = SystemGoogleSignIn()
     private(set) var waitingForGoogleAccountID: String?
 
@@ -357,7 +419,7 @@ final class AppModel {
     /// Opens Google's page with the address filled in and exchanges the result. nil = the user closed it (FR-206).
     func authorizeWithGoogle(hint: String, accountID: String? = nil) async throws -> GoogleAuthorization? {
         guard !googleSignIn.isActive else { return nil }
-        guard let service, let config = service.googleConfig else { throw MailError.reauthRequired(.clientChanged, detail: "此版本的 inlook 没有配置 Google 登录") }
+        guard let service, let config = service.googleConfig else { throw MailError.reauthRequired(.clientChanged, detail: L10n.tr("此版本的 inlook 没有配置 Google 登录")) }
         let request = GoogleAuthRequest(config: config, loginHint: hint)
         let result: URL?
         do {
@@ -382,6 +444,7 @@ final class AppModel {
 
     /// Sign in again (FR-213), or move an app-password Gmail account to Google sign-in (FR-219).
     func signInAgain(_ account: Account) {
+        if account.host.lowercased() == "outlook.office365.com" { signInMicrosoftAgain(account); return }
         guard !signingIn.contains(account.id), let service else { return }
         signingIn.insert(account.id)
         Task {
@@ -403,7 +466,7 @@ final class AppModel {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = error.userMessage
-        alert.informativeText = [error.advice, error.serverDetail.map { "详细信息：\($0)" }].compactMap { $0 }.joined(separator: "\n\n")
+        alert.informativeText = [error.advice, error.serverDetail.map { L10n.tr("详细信息：\($0)") }].compactMap { $0 }.joined(separator: "\n\n")
         alert.runModal()
     }
 }

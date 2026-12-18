@@ -2,7 +2,7 @@ import Foundation
 
 /// Tables from data-model.md. Constraints mirror the field rules documented there.
 enum Schema {
-    static let version = 4
+    static let version = 6
 
     static func create(in db: SQLiteDatabase) throws {
         try db.execute("""
@@ -82,11 +82,55 @@ enum Schema {
             message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
             target TEXT NOT NULL CHECK(target IN ('junk', 'inbox')));
         """)
+        try migrateMicrosoftAuth(in: db)
         try migrateFolderRoles(in: db)
         try db.transaction {
             try addAuthColumn(in: db)
             try addComposeStorage(in: db)
+            try db.execute("""
+                CREATE TABLE IF NOT EXISTS mail_pin(message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,created_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS moved_attention(folder_id INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,validity INTEGER NOT NULL,uid INTEGER NOT NULL,pinned_at REAL,PRIMARY KEY(folder_id,validity,uid));
+                CREATE TABLE IF NOT EXISTS arrival_baseline(folder_id INTEGER PRIMARY KEY REFERENCES folder(id) ON DELETE CASCADE,validity INTEGER NOT NULL,max_uid INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS arrival_pending(message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE);
+                CREATE TABLE IF NOT EXISTS arrival_delivery(account_id TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,last_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS attention_settings(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 0);
+                INSERT OR IGNORE INTO attention_settings(id,enabled) VALUES(1,0);
+                CREATE TABLE IF NOT EXISTS compose_preferences(
+                    account_id TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+                    signature TEXT NOT NULL DEFAULT '', smtp TEXT);
+                CREATE TABLE IF NOT EXISTS address_indexed(message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE);
+                CREATE TABLE IF NOT EXISTS address_source(
+                    message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+                    address TEXT NOT NULL, name TEXT NOT NULL, sent INTEGER NOT NULL,
+                    PRIMARY KEY(message_id,address));
+                CREATE INDEX IF NOT EXISTS address_source_email ON address_source(address);
+                CREATE TABLE IF NOT EXISTS address_sent(
+                    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                    message_id TEXT NOT NULL, address TEXT NOT NULL, name TEXT NOT NULL, date REAL NOT NULL,
+                    PRIMARY KEY(account_id,message_id,address));
+                """)
             try db.execute("PRAGMA user_version = \(version)")
+        }
+    }
+
+    /// Account CHECK constraints require a rebuild. Foreign keys are disabled only around this transaction.
+    private static func migrateMicrosoftAuth(in db: SQLiteDatabase) throws {
+        var sql = ""
+        try db.query("SELECT sql FROM sqlite_master WHERE name='account'") { sql = $0.text(0) }
+        guard sql.contains("'google'"), !sql.contains("'microsoft'") else { return }
+        try db.execute("PRAGMA foreign_keys=OFF")
+        defer { try? db.execute("PRAGMA foreign_keys=ON") }
+        try db.transaction {
+            try db.execute("""
+                CREATE TABLE account_v5(
+                    id TEXT PRIMARY KEY, email TEXT NOT NULL, display_name TEXT NOT NULL,
+                    provider TEXT NOT NULL, host TEXT NOT NULL,
+                    port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535), username TEXT NOT NULL,
+                    created_at REAL NOT NULL, auth \(authColumnSQL), UNIQUE(email, host));
+                INSERT INTO account_v5 SELECT id,email,display_name,provider,host,port,username,created_at,auth FROM account;
+                DROP TABLE account;
+                ALTER TABLE account_v5 RENAME TO account;
+                """)
         }
     }
 
@@ -132,7 +176,7 @@ enum Schema {
     }
 
     /// data-model.md Account.auth
-    static let authColumnSQL = "TEXT NOT NULL DEFAULT 'password' CHECK(auth IN ('password', 'google'))"
+    static let authColumnSQL = "TEXT NOT NULL DEFAULT 'password' CHECK(auth IN ('password', 'google', 'microsoft'))"
 
     /// v2 → v3: existing accounts signed in with a password (FR-218).
     private static func addAuthColumn(in db: SQLiteDatabase) throws {

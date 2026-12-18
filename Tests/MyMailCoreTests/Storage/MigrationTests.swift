@@ -122,7 +122,7 @@ struct MigrationTests {
         try makeV3(at: path)
         for _ in 0..<2 {
             let store = try MailStore(path: path)
-            #expect(try await store.schemaVersion() == 4)
+            #expect(try await store.schemaVersion() == Schema.version)
             #expect(try await store.accounts().first?.auth == .google)
             let folder = try #require(try await store.folder(id: 1))
             #expect(folder.maxUID == 42 && folder.uidValidity == 12 && folder.phase == .complete)

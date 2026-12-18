@@ -10,14 +10,14 @@ struct DraftListView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         let addresses = [item.to, item.cc].filter { !$0.isEmpty }.joined(separator: ", ")
-                        Text(addresses.isEmpty ? "未填写公开收件人" : addresses)
+                        Text(addresses.isEmpty ? L10n.tr("未填写公开收件人") : addresses)
                             .fontWeight(.medium)
                         Spacer()
                         if item.hasAttachments { Image(systemName: "paperclip") }
                         Text(item.updatedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(item.subject.isEmpty ? "（无主题）" : item.subject)
-                    Text(model.account(item.accountID)?.email ?? "账号已移除")
+                    Text(item.subject.isEmpty ? L10n.tr("（无主题）") : item.subject)
+                    Text(model.account(item.accountID)?.email ?? L10n.tr("账号已移除"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
@@ -29,14 +29,14 @@ struct DraftListView: View {
             }
             .buttonStyle(.plain)
             .contextMenu {
-                Button("丢弃草稿", role: .destructive) { model.discardDraft(item.id) }
+                Button(L10n.tr("丢弃草稿"), role: .destructive) { model.discardDraft(item.id) }
                     .disabled(model.editors[item.id]?.sending == true)
             }
         }
         .listStyle(.inset)
-        .navigationTitle("草稿")
+        .navigationTitle(L10n.tr("草稿"))
         .overlay {
-            if model.drafts.isEmpty { ContentUnavailableView("没有本机草稿", systemImage: "doc.text") }
+            if model.drafts.isEmpty { ContentUnavailableView(L10n.tr("没有本机草稿"), systemImage: "doc.text") }
         }
     }
 }

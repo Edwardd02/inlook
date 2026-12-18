@@ -171,6 +171,21 @@ final class FakeIMAPServer: @unchecked Sendable {
         return caps
     }
 
+    private var idleSinks: [UUID: @Sendable ([UInt8]) -> Void] = [:]
+    var activeIdleCount: Int { lock.withLock { idleSinks.count } }
+    func beginIdle(_ id: UUID, sink: @escaping @Sendable ([UInt8]) -> Void) {
+        lock.withLock { idleSinks[id] = sink; _log.append("IDLE") }
+    }
+    func endIdle(_ id: UUID) { _ = lock.withLock { idleSinks.removeValue(forKey: id) } }
+    func interruptIdle() {
+        let sinks = lock.withLock { Array(idleSinks.values) }
+        for sink in sinks { sink(Array("* BYE disconnect\r\n".utf8)) }
+    }
+    private func signalArrival() {
+        let sinks = lock.withLock { Array(idleSinks.values) }
+        for sink in sinks { sink(Array("* 1 EXISTS\r\n".utf8)) }
+    }
+
     func transportFactory() -> TransportFactory {
         { [self] _, _ in FakeServerTransport(server: self) }
     }
@@ -181,7 +196,7 @@ final class FakeIMAPServer: @unchecked Sendable {
 
     @discardableResult
     func addMessage(to path: String = "INBOX", _ spec: MessageSpec = MessageSpec()) -> UInt32 {
-        lock.withLock {
+        let uid = lock.withLock {
             let box = mailbox(path)!
             let uid = box.uidNext
             box.uidNext += 1
@@ -189,6 +204,8 @@ final class FakeIMAPServer: @unchecked Sendable {
             box.messages.append(Self.build(spec, uid: uid, modseq: box.highestModSeq))
             return uid
         }
+        if path == "INBOX" { signalArrival() }
+        return uid
     }
 
     func addMessages(to path: String = "INBOX", count: Int, _ make: (Int) -> MessageSpec = { MessageSpec(subject: "Message \($0)") }) {
@@ -430,6 +447,7 @@ final class FakeIMAPServer: @unchecked Sendable {
                 return bad("\(name) syntax")
             }
             if name == "MOVE" && !capabilities.contains("MOVE") { return bad("unknown command MOVE") }
+            var copyCode = "completed"
             let result: [String]? = lock.withLock {
                 guard let target = mailbox(path) else { return nil }
                 let wanted = Self.parseSet(set, max: source.messages.last?.uid ?? 0)
@@ -437,6 +455,7 @@ final class FakeIMAPServer: @unchecked Sendable {
                 for (index, m) in source.messages.enumerated().reversed() where wanted.contains(m.uid) {
                     var copy = m
                     copy.uid = target.uidNext
+                    copyCode = "[COPYUID \(target.uidValidity) \(m.uid) \(copy.uid)] completed"
                     target.uidNext += 1
                     target.highestModSeq += 1
                     copy.modseq = target.highestModSeq
@@ -450,7 +469,7 @@ final class FakeIMAPServer: @unchecked Sendable {
                 return lines
             }
             guard let result else { return no("[TRYCREATE] No such mailbox") }
-            return ok(result)
+            return ok(result, copyCode)
         case "EXPUNGE":
             guard let box = s.selected else { return bad("no mailbox selected") }
             let lines: [String] = lock.withLock {
@@ -722,6 +741,8 @@ final class FakeIMAPServer: @unchecked Sendable {
 /// Client-side transport connected to a FakeIMAPServer session.
 final class FakeServerTransport: Transport, @unchecked Sendable {
     private let server: FakeIMAPServer
+    private let idleID = UUID()
+    private var idleTag: String?
     private let session = FakeIMAPServer.Session()
     private let lock = NSLock()
     private var pending: [UInt8] = []
@@ -736,6 +757,19 @@ final class FakeServerTransport: Transport, @unchecked Sendable {
 
     func send(_ data: [UInt8]) async throws {
         if lock.withLock({ isClosed }) { throw TransportError.closed }
+        let text = String(decoding: data, as: UTF8.self)
+        if text.hasSuffix(" IDLE\r\n") {
+            lock.withLock { idleTag = String(text.prefix { $0 != " " }) }
+            server.beginIdle(idleID) { [weak self] bytes in self?.deliver(bytes) }
+            deliver(Array("+ idling\r\n".utf8))
+            return
+        }
+        if text == "DONE\r\n", let tag = lock.withLock({ idleTag }) {
+            server.endIdle(idleID)
+            lock.withLock { idleTag = nil }
+            deliver(Array("\(tag) OK IDLE finished\r\n".utf8))
+            return
+        }
         let r = lock.withLock { server.receive(data, session: session) }
         if !r.output.isEmpty { deliver(r.output) }
         if r.close { close() }
@@ -760,6 +794,7 @@ final class FakeServerTransport: Transport, @unchecked Sendable {
     }
 
     func close() {
+        server.endIdle(idleID)
         lock.lock()
         isClosed = true
         let w = waiter

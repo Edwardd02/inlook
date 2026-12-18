@@ -82,11 +82,11 @@ public struct DiscoveredServer: Sendable, Equatable {
     /// One line for the form, e.g. “由 Google 托管 · 请使用应用专用密码”.
     public var summary: String {
         if let hostedBy {
-            if hostedBy == "Microsoft" { return "由 Microsoft 托管 · 可能需要网页登录（后续版本支持）" }
-            return "由 \(hostedBy) 托管 · 请使用\(provider.passwordLabel)"
+            if hostedBy == "Microsoft" { return L10n.tr("由 Microsoft 托管 · 请使用 Microsoft 登录") }
+            return L10n.tr("由 \(hostedBy) 托管 · 请使用\(provider.passwordLabel)")
         }
-        if confident { return "\(provider.name) · 请使用\(provider.passwordLabel)" }
-        return "未能自动识别，已推测服务器为 \(host)，请在高级设置中核对"
+        if confident { return L10n.tr("\(provider.name) · 请使用\(provider.passwordLabel)") }
+        return L10n.tr("未能自动识别，已推测服务器为 \(host)，请在高级设置中核对")
     }
 }
 
@@ -109,11 +109,11 @@ public enum ServerDiscovery {
     public static func mapping(forMX hosts: [String], domain: String) -> DiscoveredServer? {
         let rules: [(suffixes: [String], provider: String, host: String, hostedBy: String)] = [
             (["google.com", "googlemail.com", "smtp.goog"], "gmail", "imap.gmail.com", "Google"),
-            (["qq.com"], "exmail", "imap.exmail.qq.com", "腾讯企业邮"),
-            (["qiye.163.com", "ym.163.com", "mxmail.netease.com"], "custom", "imap.qiye.163.com", "网易企业邮"),
-            (["mxhichina.com", "aliyun.com"], "custom", "imap.qiye.aliyun.com", "阿里企业邮"),
+            (["qq.com"], "exmail", "imap.exmail.qq.com", L10n.tr("腾讯企业邮")),
+            (["qiye.163.com", "ym.163.com", "mxmail.netease.com"], "custom", "imap.qiye.163.com", L10n.tr("网易企业邮")),
+            (["mxhichina.com", "aliyun.com"], "custom", "imap.qiye.aliyun.com", L10n.tr("阿里企业邮")),
             (["icloud.com", "me.com"], "icloud", "imap.mail.me.com", "iCloud"),
-            (["outlook.com", "hotmail.com"], "custom", "outlook.office365.com", "Microsoft"),
+            (["outlook.com", "hotmail.com"], "microsoft365", "outlook.office365.com", "Microsoft"),
         ]
         for host in hosts.map({ $0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) }) {
             for rule in rules where rule.suffixes.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {

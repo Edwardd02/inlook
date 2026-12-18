@@ -13,6 +13,7 @@ struct AttachmentBar: View {
         VStack(alignment: .leading, spacing: 6) {
             FlowLayout(spacing: 8) {
                     ForEach(attachments) { a in
+                        HStack(spacing: 3) {
                         Button { open(a) } label: {
                             HStack(spacing: 6) {
                                 if downloading.contains(a.id) {
@@ -30,10 +31,17 @@ struct AttachmentBar: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(downloading.contains(a.id))
-                        .help("点击打开")
+                        .help(L10n.tr("点击打开"))
                         .contextMenu {
-                            Button("打开") { open(a) }
-                            Button("存储…") { save(a) }
+                            Button(L10n.tr("打开")) { open(a) }
+                            Button(L10n.tr("存储…")) { save(a) }
+                        }
+                        if let service = model.service {
+                            AttachmentDragSource(attachment: a, service: service) { busy, message in
+                                if busy { downloading.insert(a.id) } else { downloading.remove(a.id) }
+                                if let message { error = message }
+                            }.frame(width: 20, height: 24)
+                        }
                         }
                     }
             }
@@ -77,7 +85,7 @@ struct AttachmentBar: View {
                 if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
                 try FileManager.default.copyItem(at: source, to: dest)
             } catch {
-                self.error = "保存失败：\(error.localizedDescription)"
+                self.error = L10n.tr("保存失败：\(error.localizedDescription)")
             }
         }
     }

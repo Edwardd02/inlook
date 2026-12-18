@@ -28,7 +28,7 @@ struct SMTPTransportTests {
     }
 
     @Test(arguments: ["password", "oauth", "noTLS", "untrusted", "wrongHost", "badAuth",
-                      "badRecipient", "beforeBody", "midBody", "lostReply", "finalReject", "noAuth"])
+                      "badRecipient", "beforeBody", "midBody", "lostReply", "finalReject", "noAuth", "verify", "verifyStartTLS"])
     func scriptedTLS(scenario: String) async throws {
         let dir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -54,7 +54,7 @@ struct SMTPTransportTests {
         defer { if server.isRunning { server.terminate() } }
         try peer.close()
         try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data([1]))
-        let startTLS = ["password", "noTLS"].contains(scenario)
+        let startTLS = ["password", "noTLS", "verifyStartTLS"].contains(scenario)
         let account = try AccountDraft(email: "sender@example.org", providerID: startTLS ? "icloud" : "gmail",
                                        host: startTLS ? "imap.mail.me.com" : "imap.gmail.com").validated()
         let endpoint = try #require(SMTPEndpoint(account: account))
@@ -63,12 +63,12 @@ struct SMTPTransportTests {
         let request = SMTPRequest(endpoint: endpoint, username: "sender@example.org", secret: "test-only",
                                   oauth: scenario == "oauth", from: "sender@example.org",
                                   recipients: ["first@example.org", "second@example.org"], file: file)
-        let result = await transport.submit(request)
+        let result = scenario.hasPrefix("verify") ? await transport.verify(request) : await transport.submit(request)
         try client.close()
         #expect(await exit.status() == 0)
         #expect(try Data(contentsOf: file) == content)
         switch scenario {
-        case "password", "oauth": #expect(result == .accepted)
+        case "password", "oauth", "verify", "verifyStartTLS": #expect(result == .accepted)
         case "lostReply": #expect(result == .uncertain)
         default:
             guard case let .rejected(message) = result else {

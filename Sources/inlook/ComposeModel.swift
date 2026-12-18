@@ -11,12 +11,14 @@ final class ComposeModel {
     private var edited: Bool
     private(set) var sending = false
     private(set) var finished = false
+    var signatureNotice: String?
     var error: String?
     var invalidField: String?
     var focusRequest = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var write: Task<Bool, Never>?
     @ObservationIgnored private var imports: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var signatureUpdate: Task<Void, Never>?
     @ObservationIgnored private var submission: Task<Void, Never>?
 
     init(draft: ComposeDraft, service: MailService, restored: Bool = false) {
@@ -24,17 +26,33 @@ final class ComposeModel {
         snapshot = draft
         savedRevision = draft.revision
         edited = restored
+        if restored && draft.automaticSignature == nil { snapshot.signatureEdited = true }
     }
 
     var draft: ComposeDraft {
         get { snapshot }
         set {
             guard !sending, !finished, newValue != snapshot else { return }
+            let oldAccount = snapshot.accountID
             snapshot = newValue
+            if oldAccount != newValue.accountID { updateSignature(for: newValue.accountID) }
             error = nil
             invalidField = nil
             edited = true
             changed()
+        }
+    }
+
+    private func updateSignature(for accountID: String) {
+        signatureUpdate?.cancel()
+        signatureUpdate = Task {
+            do {
+                let signature = try await service.signature(accountID: accountID)
+                guard !Task.isCancelled, snapshot.accountID == accountID, !finished else { return }
+                snapshot.applySignature(signature)
+                signatureNotice = snapshot.signatureEdited == true ? L10n.tr("发件人已改变；你修改过的落款已保留，请核对签名。") : nil
+                changed()
+            } catch { signatureNotice = L10n.tr("无法读取新账号的签名，请检查落款。") }
         }
     }
 
@@ -72,6 +90,7 @@ final class ComposeModel {
     }
 
     func flush() async -> Bool {
+        await signatureUpdate?.value
         if let submission { await submission.value }
         guard !finished else { return true }
         for task in Array(imports.values) { await task.value }
@@ -81,7 +100,8 @@ final class ComposeModel {
 
     func addFiles(_ urls: [URL]) {
         guard !sending, !finished else { return }
-        for url in urls {
+        var seen = Set<URL>()
+        for url in urls where seen.insert(url.standardizedFileURL).inserted {
             let pending = DraftAttachment.pending(url)
             draft.attachments.append(pending)
             prepare(pending, url: url)
@@ -126,9 +146,20 @@ final class ComposeModel {
 
     func removeIncompleteQuote() {
         var copy = draft
-        let marker = copy.kind == .forward ? "---------- 转发邮件 ----------" : "\n\n"
-        if let range = copy.body.range(of: marker) {
-            copy.body = String(copy.body[..<range.lowerBound])
+        if let tail = copy.signatureTail, !tail.isEmpty, copy.body.hasSuffix(tail) {
+            copy.body.removeLast(tail.count)
+            copy.signatureTail = ""
+        } else if copy.automaticSignature == nil {
+            // Older drafts do not track their quote separately.
+            let markers = copy.kind == .forward
+                ? L10n.supportedLanguages.map { L10n.render("---------- 转发邮件 ----------", language: $0) }
+                : ["\n\n"]
+            if let range = markers.compactMap({ copy.body.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) {
+                copy.body = String(copy.body[..<range.lowerBound])
+            }
+        } else {
+            error = L10n.tr("引用原文已被修改，请手动移除不完整的引用后再发送。")
+            return
         }
         copy.incompleteBody = false
         draft = copy
@@ -136,13 +167,14 @@ final class ComposeModel {
 
     func send() {
         guard !sending, !finished else { return }
-        guard imports.isEmpty else { error = "附件正在准备，请稍候或移除附件"; return }
+        guard imports.isEmpty else { error = L10n.tr("附件正在准备，请稍候或移除附件"); return }
         sending = true
         timer?.cancel()
         error = nil
         invalidField = nil
         submission = Task {
             defer { sending = false; submission = nil }
+            await signatureUpdate?.value
             guard await save() else { return }
             do {
                 let result = try await service.send(snapshot)
@@ -150,7 +182,7 @@ final class ComposeModel {
                 switch result {
                 case .accepted, .acceptedCopyWarning:
                     finish()
-                    if result == .acceptedCopyWarning { owner?.composeNotice = "邮件已发出，副本未保存，请在网页邮箱核查" }
+                    if result == .acceptedCopyWarning { owner?.composeNotice = L10n.tr("邮件已发出，副本未保存，请在网页邮箱核查") }
                 case .uncertain:
                     snapshot.submissionState = .uncertain
                 case .rejected(let reason):
@@ -173,7 +205,7 @@ final class ComposeModel {
         guard await flush() else { return false }
         if !edited && !finished {
             do { try await service.discardDraft(id: snapshot.id) }
-            catch { self.error = "无法清理临时草稿，请重试"; return false }
+            catch { self.error = L10n.tr("无法清理临时草稿，请重试"); return false }
         }
         finish()
         return true
@@ -190,7 +222,7 @@ final class ComposeModel {
             try await service.discardDraft(id: snapshot.id)
             finish()
             await owner?.loadDrafts()
-        } catch { self.error = "丢弃失败，请重试" }
+        } catch { self.error = L10n.tr("丢弃失败，请重试") }
     }
 
     func finish() {

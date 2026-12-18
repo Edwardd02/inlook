@@ -79,13 +79,14 @@ struct FolderSync: Sendable {
         guard box.exists > 0 else {
             folder.phase = .complete
             try await store.saveFolderState(folder)
+            try await store.establishArrivalBaseline(folder)
             return
         }
         let first = max(1, box.exists - Self.headCount + 1)
         let items = try await conn.fetch("\(first):\(box.exists)", Self.headerItems, byUID: false, timeout: .seconds(300))
         let messages = items.compactMap(Self.newMessage)
         guard Set(messages.map(\.uid)).count == box.exists - first + 1 else {
-            throw IMAPError.protocolError("服务器返回的邮件头不完整，将重试")
+            throw IMAPError.protocolError(L10n.tr("服务器返回的邮件头不完整，将重试"))
         }
         try await store.insertMessages(folderID: folder.id, messages)
         let uids = messages.map(\.uid)
@@ -96,6 +97,7 @@ struct FolderSync: Sendable {
         folder.lastFullReconcile = env.now()
         folder.highestModSeq = box.highestModSeq
         try await store.saveFolderState(folder)
+        try await store.establishArrivalBaseline(folder)
         emit(.messagesChanged(account.id))
     }
 
@@ -203,12 +205,13 @@ extension FolderSync {
     /// message again, so anything at or below max is ignored (data-model.md Folder.max_uid).
     func fetchNew(_ f: inout FolderState, _ conn: IMAPConnection) async throws {
         try checkDisk()
+        try await store.establishArrivalBaseline(f)
         guard f.maxUID < UInt32.max else { return }
         let items = try await conn.fetch("\(f.maxUID + 1):*", Self.headerItems, byUID: true, timeout: .seconds(300))
         let maxUID = f.maxUID
         let fresh = items.compactMap(Self.newMessage).filter { $0.uid > maxUID }
         guard !fresh.isEmpty else { return }
-        try await store.insertMessages(folderID: f.id, fresh)
+        try await store.insertArrivals(folder: f, messages: fresh)
         f.maxUID = fresh.map(\.uid).max() ?? f.maxUID
         if f.oldestSyncedUID == nil { f.oldestSyncedUID = fresh.map(\.uid).min() }
         try await store.saveFolderState(f)
@@ -269,7 +272,7 @@ extension FolderSync {
     private func verifiedUIDs(_ box: SelectedMailbox, _ conn: IMAPConnection) async throws -> Set<UInt32> {
         let uids = Set(try await conn.searchUIDs("ALL", timeout: .seconds(300)))
         guard uids.count == box.exists else {
-            throw IMAPError.protocolError("邮件数量发生变化，将在下次同步时重新核对")
+            throw IMAPError.protocolError(L10n.tr("邮件数量发生变化，将在下次同步时重新核对"))
         }
         return uids
     }
@@ -302,7 +305,7 @@ extension FolderSync {
         if serverUIDs == nil {
             let ids = Set(try await conn.searchUIDs("ALL", timeout: .seconds(300)))
             guard ids.count == f.serverCount else {
-                throw IMAPError.protocolError("邮件数量发生变化，将从断点重试")
+                throw IMAPError.protocolError(L10n.tr("邮件数量发生变化，将从断点重试"))
             }
             serverUIDs = ids.sorted()
         }
@@ -318,7 +321,7 @@ extension FolderSync {
         let items = try await conn.fetch(UIDSet.format(batch), Self.headerItems, byUID: true, timeout: .seconds(300))
         let messages = items.compactMap(Self.newMessage)
         guard Set(messages.map(\.uid)) == Set(batch) else {
-            throw IMAPError.protocolError("历史邮件列表发生变化，将从断点重试")
+            throw IMAPError.protocolError(L10n.tr("历史邮件列表发生变化，将从断点重试"))
         }
         try await store.insertMessages(folderID: f.id, messages)
         f.oldestSyncedUID = batch.min()

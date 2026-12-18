@@ -47,6 +47,7 @@ public struct MessageSummary: Identifiable, Hashable, Sendable {
     public var snippet: String
     public var seen: Bool
     public var hasAttachments: Bool
+    public var pinnedAt: Date? = nil
 
     public var senderDisplay: String { fromName.isEmpty ? fromAddress : fromName }
 }
@@ -55,6 +56,7 @@ public struct MessagePage: Sendable {
     public var items: [MessageSummary]
     public var hasMore: Bool
     public var searchNote: String?
+    public var pinnedCount: Int = 0
 }
 
 public struct AttachmentInfo: Identifiable, Hashable, Sendable {
@@ -124,6 +126,7 @@ public struct SyncStatus: Sendable, Equatable {
     public var state: State = .idle
     public var lastSuccess: Date?
     public var backfill: [FolderRole: BackfillProgress] = [:]
+    public var reception = L10n.tr("定时检查")
 
     public init(state: State = .idle, lastSuccess: Date? = nil) {
         self.state = state
@@ -153,6 +156,7 @@ public struct MailEnvironment: Sendable {
     /// Google sign-in (spec 003): token endpoint access, Keychain grants, and the configured client (nil = hidden).
     public var http: any HTTPClient
     public var googleGrants: any GoogleGrantStore
+    public var microsoftConfig: MicrosoftOAuthConfig? = nil
     public var googleConfig: GoogleOAuthConfig?
 
     public init(transportFactory: @escaping TransportFactory,
@@ -182,6 +186,7 @@ public struct MailEnvironment: Sendable {
     public static func live() -> MailEnvironment {
         var env = MailEnvironment(transportFactory: NetworkTransport.factory, credentials: KeychainCredentialStore(),
                         googleGrants: KeychainGoogleGrantStore(), googleConfig: GoogleOAuthConfig.load())
+        env.microsoftConfig = MicrosoftOAuthConfig.load()
         env.submitter = CurlSMTP()
         return env
     }
@@ -212,10 +217,11 @@ public actor MailService {
     public nonisolated let cacheDirectory: URL
     public nonisolated let events: AsyncStream<MailEvent>
     nonisolated let continuation: AsyncStream<MailEvent>.Continuation
+    var configuringSMTP = Set<String>()
     var submitting = Set<UUID>()
     var retiredDrafts = Set<UUID>()
     var removingAccounts = Set<String>()
-    private var pollTask: Task<Void, Never>?
+    var pollTask: Task<Void, Never>?
     private var writeBack: Task<Void, Never>?
     /// The last background revocation, so tests can wait for it.
     private(set) var revocation: Task<Void, Never>?
@@ -226,6 +232,7 @@ public actor MailService {
         try? FileManager.default.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
         let store = try MailStore(directory: directory)
         self.store = store
+        Task { await store.buildAddressIndex() }
         env = environment
         let (stream, continuation) = AsyncStream.makeStream(of: MailEvent.self, bufferingPolicy: .bufferingNewest(1000))
         events = stream
@@ -301,9 +308,9 @@ public actor MailService {
     /// Local mail, read state and spam senders stay; nothing is downloaded again.
     public func reauthorize(_ accountID: String, with authorization: GoogleAuthorization) async throws {
         guard env.googleConfig != nil else { throw Self.googleNotConfigured }
-        guard let account = await account(accountID) else { throw MailError.invalidAccount("找不到这个账号") }
+        guard let account = await account(accountID) else { throw MailError.invalidAccount(L10n.tr("找不到这个账号")) }
         guard Self.sameGoogleAccount(authorization.email, account.email) else {
-            throw MailError.invalidAccount("你登录的是 \(authorization.email)，不是 \(account.email)")
+            throw MailError.invalidAccount(L10n.tr("你登录的是 \(authorization.email)，不是 \(account.email)"))
         }
         guard GoogleOAuthClient.grants(authorization.scope, GoogleOAuthConfig.mailScope) else { throw MailError.googleScopeMissing }
         try env.googleGrants.setGrant(authorization.grant(at: env.now()), for: accountID)
@@ -321,7 +328,7 @@ public actor MailService {
         refresh(accountID)
     }
 
-    static let googleNotConfigured = MailError.reauthRequired(.clientChanged, detail: "此版本的 inlook 没有配置 Google 登录")
+    static let googleNotConfigured = MailError.reauthRequired(.clientChanged, detail: L10n.tr("此版本的 inlook 没有配置 Google 登录"))
 
     /// gmail.com and googlemail.com are the same mailbox.
     static func sameGoogleAccount(_ a: String, _ b: String) -> Bool {
@@ -335,17 +342,17 @@ public actor MailService {
 
     // MARK: Adding (shared)
 
-    private func ensureNew(_ account: Account) async throws {
+    func ensureNew(_ account: Account) async throws {
         let existing = try await store.accounts()
         let email = Self.canonicalEmail(account.email)
         if existing.contains(where: { Self.canonicalEmail($0.email) == email && $0.host.lowercased() == account.host.lowercased() }) {
-            throw MailError.invalidAccount("这个邮箱已经添加过了")
+            throw MailError.invalidAccount(L10n.tr("这个邮箱已经添加过了"))
         }
     }
 
     /// Probe (connect, find folders, open the inbox), then store the account, its credential and folders.
     /// Nothing is left behind when any step fails.
-    private func register(_ account: Account, probe: AccountSession, startSync: Bool,
+    func register(_ account: Account, probe: AccountSession, startSync: Bool,
                           save: () throws -> Void, discard: () -> Void) async throws -> Account {
         let folders: DiscoveredFolders
         do {
@@ -416,8 +423,8 @@ public actor MailService {
 
     // MARK: List
 
-    public func messages(in scope: Scope, matching query: String, page: PageRequest) async -> MessagePage {
-        guard var result = try? await store.page(scope: scope, query: query, offset: page.offset, limit: page.limit) else {
+    public func messages(in scope: Scope, matching query: String, page: PageRequest, excludingPinned: Bool = false) async -> MessagePage {
+        guard var result = try? await store.page(scope: scope, query: query, offset: page.offset, limit: page.limit, excludingPinned: excludingPinned) else {
             return MessagePage(items: [], hasMore: false, searchNote: nil)
         }
         if !SearchIndex.terms(query).isEmpty, await historyIncomplete(in: scope) {
@@ -506,8 +513,8 @@ public actor MailService {
         let accountID = m.summary.accountID
         do {
             let session = try await session(for: accountID)
-            try await session.move(m, toPath: target.path)
-            try await store.deleteMessage(id: m.summary.id)
+            let mapping = try await session.move(m, toPath: target.path)
+            try await store.finishMove(m, to: target, mapping: mapping)
             emit(.messagesChanged(accountID))
             refresh(accountID) // bring in the moved copy
         } catch MailError.messageNotFound {
@@ -630,14 +637,14 @@ public actor MailService {
     }
 
     /// Removes `/`, `:` and control characters so a hostile name cannot escape the target folder.
-    static func safeFilename(_ name: String) -> String {
+    public nonisolated static func safeFilename(_ name: String) -> String {
         var s = String(name.unicodeScalars.map { c -> Character in
             if c == "/" || c == ":" || c == "\\" || c.value < 0x20 || c.value == 0x7F { return "_" }
             return Character(c)
         })
         s = s.trimmingCharacters(in: .whitespacesAndNewlines)
         while s.hasPrefix(".") { s.removeFirst() }
-        if s.isEmpty { s = "附件" }
+        if s.isEmpty { s = L10n.tr("附件") }
         return String(s.prefix(200))
     }
 
@@ -671,6 +678,8 @@ public actor MailService {
             await engine.restoreAfterRemovalFailure(id, error: MailError.from(error, host: ""))
             return
         }
+        env.credentials.deletePassword(for: MicrosoftGrant.key(id))
+        env.credentials.deletePassword(for: "SMTP." + id)
         env.credentials.deletePassword(for: id)
         env.googleGrants.deleteGrant(for: id)
         if let grant, let client = env.googleClient {
@@ -682,7 +691,8 @@ public actor MailService {
     }
 
     /// Polls every `pollInterval` while the app runs (FR-011). Calling it again is harmless.
-    public func startAutoRefresh() {
+    public func startAutoRefresh() async {
+        await engine.enableMonitoring()
         guard pollTask == nil else { return }
         let interval = env.pollInterval
         pollTask = Task { [weak self] in

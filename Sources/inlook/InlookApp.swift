@@ -34,6 +34,7 @@ struct InlookApp: App {
             .frame(minWidth: 844, minHeight: 480)
             .onAppear {
                 appDelegate.model = model
+                model.openMainWindow = { [openWindow] in openWindow(id: "proportionalMailReader") }
                 model.openComposer = { [openWindow] id in openWindow(id: "compose", value: id) }
             }
             .onOpenURL { model.googleSignIn.receive($0) }
@@ -52,22 +53,27 @@ struct InlookApp: App {
             CommandGroup(replacing: .pasteboard) {}
             CommandGroup(replacing: .textEditing) {}
             CommandGroup(replacing: .newItem) {
-                Button("写邮件") {
+                Button(L10n.tr("写邮件")) {
                     if model.accounts.isEmpty { openWindow(id: "proportionalMailReader") }
                     model.compose()
                 }
                 .keyboardShortcut("n")
-                Button("添加账号…") { model.showingAddAccount = true }
+                Button(L10n.tr("添加账号…")) { model.showingAddAccount = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
             }
-            CommandMenu("邮件") {
-                Button("搜索邮件") { model.searchFocusRequest += 1 }
+            CommandMenu(L10n.tr("邮件")) {
+                Button(L10n.tr("搜索邮件")) { model.searchFocusRequest += 1 }
                     .keyboardShortcut("f")
                     .disabled(model.showingAddAccount)
-                Button("立即收信") { model.refresh() }
+                Button(L10n.tr("立即收信")) { model.refresh() }
                     .keyboardShortcut("r")
                 Divider()
-                Button("全部标为已读") { model.requestMarkAllRead() }
+                Button(model.selectedMessage?.pinnedAt == nil ? L10n.tr("置顶邮件") : L10n.tr("取消置顶")) {
+                    if let id = model.selectedMessageID { model.togglePin(id) }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(model.selectedMessage == nil || model.sidebarSelection == .drafts)
+                Button(L10n.tr("全部标为已读")) { model.requestMarkAllRead() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                     .disabled(!model.canMarkAllRead)
                 Button(spamTitle) {
@@ -78,7 +84,7 @@ struct InlookApp: App {
             }
         }
 
-        WindowGroup("写邮件", id: "compose", for: UUID.self) { $id in
+        WindowGroup(L10n.tr("写邮件"), id: "compose", for: UUID.self) { $id in
             ComposeWindow(id: id).environment(model)
         }
         .defaultSize(width: 650, height: 500)
@@ -92,7 +98,7 @@ struct InlookApp: App {
     }
 
     private var spamTitle: String {
-        model.category == .other || model.selectedMessage?.folderRole == .junk ? "不是垃圾邮件" : "标为垃圾邮件"
+        model.category == .other || model.selectedMessage?.folderRole == .junk ? L10n.tr("不是垃圾邮件") : L10n.tr("标为垃圾邮件")
     }
 }
 
@@ -116,7 +122,7 @@ struct ContentView: View {
                 if let id = model.selectedMessageID {
                     ReaderView(messageID: id).id(id)
                 } else {
-                    ContentUnavailableView("选择一封邮件阅读", systemImage: "envelope.open")
+                    ContentUnavailableView(L10n.tr("选择一封邮件阅读"), systemImage: "envelope.open")
                 }
             }
             .frame(minWidth: 360)
@@ -130,13 +136,13 @@ struct ContentView: View {
         .toolbar {
             ToolbarItem {
                 Button { model.compose() } label: {
-                    Label("写邮件", systemImage: "square.and.pencil").hoverTip("写邮件（⌘N）")
+                    Label(L10n.tr("写邮件"), systemImage: "square.and.pencil").hoverTip(L10n.tr("写邮件（⌘N）"))
                 }
             }
             ToolbarItem {
                 Button { model.requestMarkAllRead() } label: {
-                    Label("全部标为已读", systemImage: "envelope.open")
-                        .hoverTip("全部标为已读（⇧⌘A）")
+                    Label(L10n.tr("全部标为已读"), systemImage: "envelope.open")
+                        .hoverTip(L10n.tr("全部标为已读（⇧⌘A）"))
                 }
                 .disabled(!model.canMarkAllRead)
             }
@@ -145,30 +151,30 @@ struct ContentView: View {
                     model.refresh()
                 } label: {
                     // 图标固定不换，收信时转动；换成 ProgressView 会让工具栏项失去标题和悬浮提示
-                    Label("收信", systemImage: "arrow.clockwise")
+                    Label(L10n.tr("收信"), systemImage: "arrow.clockwise")
                         .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.isSyncing)
-                        .hoverTip(model.isSyncing ? "正在收信…" : "立即收信（⌘R）")
+                        .hoverTip(model.isSyncing ? L10n.tr("正在收信…") : L10n.tr("立即收信（⌘R）"))
                 }
             }
         }
-        .alert("邮件", isPresented: Binding(get: { model.composeNotice != nil },
+        .alert(L10n.tr("邮件"), isPresented: Binding(get: { model.composeNotice != nil },
                                           set: { if !$0 { model.composeNotice = nil } })) {
-            Button("知道了") { model.composeNotice = nil }
+            Button(L10n.tr("知道了")) { model.composeNotice = nil }
         } message: { Text(model.composeNotice ?? "") }
         .sheet(isPresented: $model.showingAddAccount) {
             AddAccountView()
         }
-        .alert("全部标为已读？", isPresented: Binding(get: { model.markAllReadCount != nil },
+        .alert(L10n.tr("全部标为已读？"), isPresented: Binding(get: { model.markAllReadCount != nil },
                                                set: { if !$0 { model.markAllReadCount = nil } })) {
-            Button("标为已读") { model.confirmMarkAllRead() }
+            Button(L10n.tr("标为已读")) { model.confirmMarkAllRead() }
                 .keyboardShortcut(.defaultAction)
-            Button("取消", role: .cancel) {}
+            Button(L10n.tr("取消"), role: .cancel) {}
         } message: {
-            Text("将 \(model.markAllReadCount ?? 0) 封邮件标为已读，网页版和手机上也会同步。")
+            Text(L10n.tr("将 \(model.markAllReadCount ?? 0) 封邮件标为已读，网页版和手机上也会同步。"))
         }
         .overlay {
             if let error = model.startupError {
-                ContentUnavailableView("无法启动", systemImage: "exclamationmark.triangle", description: Text(error))
+                ContentUnavailableView(L10n.tr("无法启动"), systemImage: "exclamationmark.triangle", description: Text(error))
                     .background(.background)
             }
         }

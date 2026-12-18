@@ -137,11 +137,11 @@ struct Recipients: Sendable {
             guard let list = Mailbox.list(value) else { throw ComposeError.invalidField(field) }
             return list.filter { seen.insert($0.email.lowercased()).inserted }
         }
-        to = try read(draft.to, "收件人")
-        cc = try read(draft.cc, "抄送")
-        let bcc = try read(draft.bcc, "密送")
+        to = try read(draft.to, L10n.tr("收件人"))
+        cc = try read(draft.cc, L10n.tr("抄送"))
+        let bcc = try read(draft.bcc, L10n.tr("密送"))
         envelope = (to + cc + bcc).map(\.email)
-        guard !envelope.isEmpty else { throw ComposeError.invalidField("收件人") }
+        guard !envelope.isEmpty else { throw ComposeError.invalidField(L10n.tr("收件人")) }
     }
 
     static func replies(_ context: ReplyContext, all: Bool, excluding: [String]) -> (to: String, cc: String) {

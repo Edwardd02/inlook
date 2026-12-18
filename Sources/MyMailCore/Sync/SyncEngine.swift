@@ -7,6 +7,10 @@ actor SyncEngine {
     private let env: MailEnvironment
     private let directory: URL
     private let emit: @Sendable (MailEvent) -> Void
+    private var monitoringEnabled = false
+    private var monitoringPaused = false
+    private var listeners: [String: Task<Void, Never>] = [:]
+    private var listenerFailures: [String: Int] = [:]
     private var sessions: [String: AccountSession] = [:]
     private var running: [String: Task<Void, Never>] = [:]
     private var initialized: Set<String> = []
@@ -32,9 +36,12 @@ actor SyncEngine {
         case .password:
             guard let password = env.credentials.password(for: account.id) else { throw MailError.credentialsMissing }
             credential = .password(password)
+        case .microsoft:
+            guard MicrosoftGrant.load(account.id, from: env.credentials) != nil else { throw MailError.microsoftReauth(L10n.tr("钥匙串中找不到 Microsoft 授权")) }
+            credential = .microsoft(MicrosoftTokenProvider(accountID: account.id, client: env.microsoftClient, credentials: env.credentials, now: env.now))
         case .google:
             guard env.googleGrants.grant(for: account.id) != nil else {
-                throw MailError.reauthRequired(.revoked, detail: "钥匙串中找不到 Google 登录授权")
+                throw MailError.reauthRequired(.revoked, detail: L10n.tr("钥匙串中找不到 Google 登录授权"))
             }
             credential = .google(GoogleTokenProvider(accountID: account.id, client: env.googleClient,
                                                      grants: env.googleGrants, now: env.now))
@@ -47,10 +54,11 @@ actor SyncEngine {
     /// New credentials (signed in again, or switched to Google): drop the old session so the next
     /// connection uses them, and clear the failure the user just fixed (FR-213).
     func resetSession(_ accountID: String) async {
+        await stopListener(accountID)
         let task = running[accountID]
         task?.cancel()
-        await task?.value
         await sessions.removeValue(forKey: accountID)?.closeAll()
+        await task?.value
         setState(accountID, .idle)
     }
 
@@ -62,6 +70,7 @@ actor SyncEngine {
 
     func forget(_ accountID: String) async {
         forgotten.insert(accountID)
+        await stopListener(accountID)
         let task = running[accountID]
         task?.cancel()
         let session = sessions.removeValue(forKey: accountID)
@@ -78,9 +87,92 @@ actor SyncEngine {
     }
 
     func shutdown() async {
+        monitoringPaused = true
+        for id in Array(listeners.keys) { await stopListener(id) }
         for t in running.values { t.cancel() }
         for s in sessions.values { await s.closeAll() }
         sessions = [:]
+    }
+
+    func enableMonitoring() { monitoringEnabled = true; monitoringPaused = false }
+
+    func suspendMonitoring() async {
+        monitoringPaused = true
+        for task in running.values { task.cancel() }
+        for id in Array(listeners.keys) { await stopListener(id) }
+        for session in sessions.values { await session.closeAll() }
+        for task in running.values { await task.value }
+        sessions = [:]
+    }
+
+    func resumeMonitoring() { monitoringPaused = false }
+
+    private func reception(_ id: String, _ text: String) {
+        guard !forgotten.contains(id) else { return }
+        var status = statuses[id] ?? SyncStatus()
+        status.reception = text
+        statuses[id] = status
+        emit(.status(id, status))
+    }
+
+    private func startListener(_ account: Account, folder: FolderState) {
+        guard monitoringEnabled, !monitoringPaused, !forgotten.contains(account.id), listeners[account.id] == nil else { return }
+        listeners[account.id] = Task { await self.listen(account, folder: folder) }
+    }
+
+    private func stopListener(_ id: String) async {
+        let task = listeners[id]
+        task?.cancel()
+        await sessions[id]?.dropListenerConnection()
+        await task?.value
+        listeners[id] = nil
+        listenerFailures[id] = nil
+    }
+
+    private func listen(_ account: Account, folder: FolderState) async {
+        let id = account.id
+        while !Task.isCancelled, !monitoringPaused, !forgotten.contains(id) {
+            do {
+                let session = try session(for: account)
+                let conn = try await session.listenerConnection()
+                guard await conn.capabilities.contains("IDLE") else {
+                    reception(id, L10n.tr("定时检查 · 服务器不支持即时收信"))
+                    await session.dropListenerConnection()
+                    return
+                }
+                _ = try await session.select(conn, folder.path)
+                // Catch changes between the sync SELECT and entering IDLE, including reconnect gaps.
+                requestNewMail(account)
+                reception(id, L10n.tr("即时收信 · 等待新邮件"))
+                let began = env.now()
+                while !Task.isCancelled {
+                    let changed = try await conn.idle()
+                    if Task.isCancelled { break }
+                    if changed { requestNewMail(account) }
+                    if env.now().timeIntervalSince(began) > 60 { listenerFailures[id] = 0 }
+                }
+                await session.dropListenerConnection()
+            } catch {
+                await sessions[id]?.dropListenerConnection()
+                if Task.isCancelled || monitoringPaused || forgotten.contains(id) { return }
+                let problem = MailError.from(error, host: account.host)
+                if problem.needsUserAction {
+                    reception(id, L10n.tr("定时检查 · 需要处理登录问题"))
+                    setState(id, .failed(problem))
+                    return
+                }
+                let attempt = min((listenerFailures[id] ?? 0) + 1, 7)
+                listenerFailures[id] = attempt
+                let seconds = min(300, 5 * (1 << (attempt - 1)))
+                reception(id, L10n.tr("定时检查 · 即时连接中断，\(seconds) 秒后重试"))
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            }
+        }
+    }
+
+    private func requestNewMail(_ account: Account) {
+        if running[account.id] != nil { wantsNewMail.insert(account.id) }
+        else { Task { await self.sync(account) } }
     }
 
     // MARK: Status
@@ -109,7 +201,7 @@ actor SyncEngine {
 
     /// Runs one sync for the account and returns when it is finished.
     func sync(_ account: Account) async {
-        guard !forgotten.contains(account.id) else { return }
+        guard !forgotten.contains(account.id), !monitoringPaused else { return }
         if let t = running[account.id] {
             // A long backfill is running: ask it to check for new mail at its next step, then wait.
             wantsNewMail.insert(account.id)
@@ -120,11 +212,14 @@ actor SyncEngine {
         running[account.id] = t
         await t.value
         running[account.id] = nil
+        if !Task.isCancelled, wantsNewMail.remove(account.id) != nil, !needsUserAction(account.id), !monitoringPaused {
+            await sync(account)
+        }
     }
 
     private func run(_ account: Account) async {
         let id = account.id
-        setState(id, .syncing("连接中…"))
+        setState(id, .syncing(L10n.tr("连接中…")))
         do {
             try Task.checkCancellation()
             let session = try session(for: account)
@@ -143,7 +238,7 @@ actor SyncEngine {
             var folders = all.filter { $0.role != .junk }
             let junk = all.first { $0.role == .junk }
 
-            setState(id, .syncing("检查新邮件…"))
+            setState(id, .syncing(L10n.tr("检查新邮件…")))
             wantsNewMail.remove(id)
             for i in folders.indices {
                 try Task.checkCancellation()
@@ -157,17 +252,27 @@ actor SyncEngine {
                 // Replay offline toggles only after validating the mailbox generation and deletions.
                 try await session.sendPendingSeen(folder: f, store: store)
                 folders[i] = f
+                if f.role == .inbox { startListener(account, folder: f) }
                 try await reportProgress(f)
             }
 
             initialized.insert(id)
-            for f in folders {
+            for i in folders.indices {
                 try Task.checkCancellation()
-                let pending = try await store.pendingBodyCount(folderID: f.id)
-                if pending > 0 {
-                    setState(id, .syncing("下载正文 0 / \(pending)"))
-                    try await fs.downloadText(f, conn, maxMessages: .max) { done in
-                        await self.setState(id, .syncing("下载正文 \(done) / \(pending)"))
+                let pending = try await store.pendingBodyCount(folderID: folders[i].id)
+                var done = 0
+                while done < pending {
+                    setState(id, .syncing(L10n.tr("下载正文 \(done) / \(pending)")))
+                    let count = try await fs.downloadText(folders[i], conn, maxMessages: FolderSync.textBatch)
+                    if count == 0 { break }
+                    done += count
+                    if wantsNewMail.remove(id) != nil {
+                        for j in folders.indices {
+                            var (current, box) = try await fs.open(folders[j], conn)
+                            if current.phase == .new { try await fs.syncHead(&current, box, conn) }
+                            else { try await fs.fetchNew(&current, conn) }
+                            folders[j] = current
+                        }
                     }
                 }
             }
@@ -214,8 +319,8 @@ actor SyncEngine {
                 continue
             }
             do {
-                try await session.move(m, toPath: destination.path)
-                try await store.deleteMessage(id: messageID)
+                let mapping = try await session.move(m, toPath: destination.path)
+                try await store.finishMove(m, to: destination, mapping: mapping)
             } catch MailError.messageNotFound {
                 try await store.clearMove(messageID: messageID)
             }
@@ -240,7 +345,7 @@ actor SyncEngine {
                 try Task.checkCancellation()
                 var cache = serverUIDs[folders[i].id]
                 let local = (try? await store.messageCount(folderID: folders[i].id)) ?? 0
-                setState(id, .syncing("同步历史邮件 \(local.formatted()) / \(folders[i].serverCount.formatted())"))
+                setState(id, .syncing(L10n.tr("同步历史邮件 \(local.formatted()) / \(folders[i].serverCount.formatted())")))
                 try await fs.backfillStep(&folders[i], conn, serverUIDs: &cache)
                 serverUIDs[folders[i].id] = cache
                 try await reportProgress(folders[i])

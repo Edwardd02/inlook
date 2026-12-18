@@ -23,6 +23,7 @@ actor AsyncLock {
 enum IMAPCredential: Sendable {
     case password(String)
     case google(GoogleTokenProvider)
+    case microsoft(MicrosoftTokenProvider)
 }
 
 /// Connections for one account (research.md R9): a sync connection used serially by the sync engine,
@@ -33,6 +34,8 @@ actor AccountSession {
     private let credential: IMAPCredential
     private let env: MailEnvironment
     private var syncConn: IMAPConnection?
+    private var listenerConn: IMAPConnection?
+    private var connecting: [UUID: IMAPConnection] = [:]
     private var interactiveConn: IMAPConnection?
     private let interactiveLock = AsyncLock()
     private var idleGeneration = 0
@@ -56,7 +59,11 @@ actor AccountSession {
         let conn = IMAPConnection(transport: env.transportFactory(host, account.port), defaultTimeout: env.commandTimeout) { line in
             Self.log.debug("\(host, privacy: .private) \(line, privacy: .private)")
         }
+        let connectionID = UUID()
+        connecting[connectionID] = conn
+        defer { connecting[connectionID] = nil }
         do {
+            try Task.checkCancellation()
             try await conn.open()
             try await conn.identify()
             switch credential {
@@ -68,6 +75,8 @@ actor AccountSession {
                 } catch IMAPError.bad(let text) {
                     throw MailError.loginRefused(text, provider: account.provider, email: account.email)
                 }
+            case .microsoft(let tokens):
+                try await signInWithMicrosoft(conn, tokens)
             case .google(let tokens):
                 try await signInWithGoogle(conn, tokens)
             }
@@ -99,16 +108,44 @@ actor AccountSession {
         }
     }
 
+    private func signInWithMicrosoft(_ conn: IMAPConnection, _ tokens: MicrosoftTokenProvider) async throws {
+        guard account.host.lowercased() == "outlook.office365.com", account.port == 993 else { throw MailError.microsoftAccessDenied(L10n.tr("Microsoft 授权只能连接官方邮件服务")) }
+        for attempt in 0..<2 {
+            do { try await conn.authenticateXOAUTH2(user: account.username, accessToken: try await tokens.accessToken()); return }
+            catch IMAPError.authChallenge {
+                if attempt == 0 { await tokens.invalidate(); continue }
+                throw MailError.microsoftAccessDenied(L10n.tr("微软收信服务拒绝了授权。请确认已开通邮箱、允许 IMAP，并检查组织访问策略；也可重新登录后重试"))
+            }
+        }
+    }
+
     /// SMTP uses the same short-lived access token without taking the IMAP connection lock.
     func submissionSecret() async throws -> (value: String, oauth: Bool) {
         guard !closed else { throw ComposeError.unavailableAccount }
         switch credential {
         case .password(let password): return (password, false)
+        case .microsoft(let tokens):
+            guard let grant = MicrosoftGrant.load(account.id, from: env.credentials), MicrosoftOAuthClient.permits(grant.scope, MicrosoftOAuthConfig.smtpScope) else { throw MailError.microsoftAccessDenied(L10n.tr("没有获得 SMTP 发信权限；收信仍可使用")) }
+            return (try await tokens.accessToken(), true)
         case .google(let tokens):
             let token = try await tokens.accessToken()
             guard !closed else { throw ComposeError.unavailableAccount }
             return (token, true)
         }
+    }
+
+    func listenerConnection() async throws -> IMAPConnection {
+        if let c = listenerConn, await !c.isClosed { return c }
+        let c = try await connect()
+        guard !Task.isCancelled, !closed else { await c.close(); throw CancellationError() }
+        listenerConn = c
+        return c
+    }
+
+    func dropListenerConnection() async {
+        let c = listenerConn
+        listenerConn = nil
+        await c?.close()
     }
 
     func syncConnection() async throws -> IMAPConnection {
@@ -193,16 +230,17 @@ actor AccountSession {
 
     /// Moves one message to another folder on the server (research.md R103): MOVE when offered, otherwise
     /// COPY + \\Deleted + UID EXPUNGE of that message only. Never a folder-wide EXPUNGE.
-    func move(_ m: StoredMessage, toPath target: String) async throws {
+    func move(_ m: StoredMessage, toPath target: String) async throws -> UIDCopyMapping? {
         try await withInteractive(selecting: m.folderPath, validity: m.uidValidity) { conn in
             let caps = await conn.capabilities
             let uid = "\(m.uid)"
             if caps.contains("MOVE") {
-                try await conn.move(uids: uid, to: target)
+                return try await conn.move(uids: uid, to: target)
             } else {
-                try await conn.copy(uids: uid, to: target)
+                let mapping = try await conn.copy(uids: uid, to: target)
                 try await conn.markDeleted(uids: uid)
                 if caps.contains("UIDPLUS") { try await conn.expunge(uids: uid) }
+                return mapping
             }
         }
     }
@@ -231,6 +269,9 @@ actor AccountSession {
 
     func closeAll() async {
         closed = true
+        for c in connecting.values { await c.close() }
+        connecting = [:]
+        await dropListenerConnection()
         if let c = syncConn { await c.close() }
         if let c = interactiveConn { await c.close() }
         syncConn = nil

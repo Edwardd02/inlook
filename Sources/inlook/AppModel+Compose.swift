@@ -9,7 +9,7 @@ extension AppModel {
         do {
             let list = try await service.drafts()
             if request == draftRequest { drafts = list }
-        } catch { composeNotice = "无法读取草稿，请检查磁盘空间后重试" }
+        } catch { composeNotice = L10n.tr("无法读取草稿，请检查磁盘空间后重试") }
     }
 
     func compose(_ kind: ComposeKind = .new, sourceID: Int64? = nil) {
@@ -33,7 +33,7 @@ extension AppModel {
                 if kind.isReply && (selectedMessageID != sourceID || preparingReply != sourceID) { return }
                 presentEditor(draft, inline: kind.isReply, restored: false, service: service)
             } catch {
-                composeNotice = (error as? ComposeError)?.localizedDescription ?? "无法读取原信，请检查网络后重试"
+                composeNotice = (error as? ComposeError)?.localizedDescription ?? L10n.tr("无法读取原信，请检查网络后重试")
             }
         }
     }
@@ -71,7 +71,7 @@ extension AppModel {
                     selectedMessageID = original
                 }
                 presentEditor(draft, inline: original != nil, restored: true, service: service)
-            } catch { composeNotice = "无法打开草稿，请重试" }
+            } catch { composeNotice = L10n.tr("无法打开草稿，请重试") }
         }
     }
 
@@ -82,7 +82,7 @@ extension AppModel {
             do {
                 try await service.discardDraft(id: id)
                 await loadDrafts()
-            } catch { composeNotice = "无法丢弃草稿，请稍后重试" }
+            } catch { composeNotice = L10n.tr("无法丢弃草稿，请稍后重试") }
         }
     }
 
@@ -114,7 +114,7 @@ extension AppModel {
                 if editor !== inlineEditor { openComposer?(editor.draft.id) }
             }
         }
-        if !success { composeNotice = "有草稿未保存，请检查磁盘空间后重试" }
+        if !success { composeNotice = L10n.tr("有草稿未保存，请检查磁盘空间后重试") }
         return success
     }
 }

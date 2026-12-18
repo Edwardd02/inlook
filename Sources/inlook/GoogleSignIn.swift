@@ -68,7 +68,7 @@ final class SystemGoogleSignIn: NSObject, GoogleAuthorizing, ASWebAuthentication
                 }
             }
             if !started {
-                finish(id, .failure(.googleSignInFailed("无法打开 Google 登录窗口")))
+                finish(id, .failure(.googleSignInFailed(L10n.tr("无法打开 Google 登录窗口"))))
             }
         }
     }

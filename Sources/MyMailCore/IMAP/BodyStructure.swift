@@ -41,9 +41,9 @@ public struct BodyPartInfo: Codable, Sendable, Equatable, Hashable {
 
     public static func defaultFilename(forMimeType mime: String) -> String {
         switch mime.lowercased() {
-        case "message/rfc822": return "邮件.eml"
-        case "text/calendar": return "日程.ics"
-        default: return "未命名附件"
+        case "message/rfc822": return L10n.tr("邮件.eml")
+        case "text/calendar": return L10n.tr("日程.ics")
+        default: return L10n.tr("未命名附件")
         }
     }
 }

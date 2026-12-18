@@ -48,15 +48,18 @@ SMTPResponse smtp_submit(const char *url, const char *username, const char *secr
                          const char *path, int test_socket, const char *test_ca) {
     SMTPResponse result = { .status = CURLE_READ_ERROR };
     struct stat info;
-    struct upload upload = { .file = fopen(path, "rb") };
-    if (!upload.file) return result;
+    bool verify = path == NULL;
+    struct upload upload = { .file = verify ? NULL : fopen(path, "rb") };
+    if (!verify && !upload.file) return result;
     CURL *curl = NULL;
     struct curl_slist *addresses = NULL;
-    if (fstat(fileno(upload.file), &info) || !S_ISREG(info.st_mode) || info.st_size <= 0) goto cleanup;
-    upload.remaining = info.st_size;
+    if (!verify) {
+        if (fstat(fileno(upload.file), &info) || !S_ISREG(info.st_mode) || info.st_size <= 0) goto cleanup;
+        upload.remaining = info.st_size;
+    }
     result.status = CURLE_FAILED_INIT;
     curl = curl_easy_init();
-    if (!curl || !count) goto cleanup;
+    if (!curl || (!verify && !count)) goto cleanup;
     for (size_t i = 0; i < count; i++) {
         struct curl_slist *next = curl_slist_append(addresses, recipients[i]);
         if (!next) goto cleanup;
@@ -86,24 +89,28 @@ SMTPResponse smtp_submit(const char *url, const char *username, const char *secr
     } else {
         SET(CURLOPT_PASSWORD, secret);
     }
-    SET(CURLOPT_MAIL_FROM, from);
-    SET(CURLOPT_MAIL_RCPT, addresses);
-    SET(CURLOPT_MAIL_RCPT_ALLOWFAILS, 0L);
-    SET(CURLOPT_UPLOAD, 1L);
-    SET(CURLOPT_READFUNCTION, read_message);
-    SET(CURLOPT_READDATA, &upload);
-    SET(CURLOPT_INFILESIZE_LARGE, (curl_off_t)info.st_size);
+    if (verify) {
+        SET(CURLOPT_CUSTOMREQUEST, "NOOP");
+    } else {
+        SET(CURLOPT_MAIL_FROM, from);
+        SET(CURLOPT_MAIL_RCPT, addresses);
+        SET(CURLOPT_MAIL_RCPT_ALLOWFAILS, 0L);
+        SET(CURLOPT_UPLOAD, 1L);
+        SET(CURLOPT_READFUNCTION, read_message);
+        SET(CURLOPT_READDATA, &upload);
+        SET(CURLOPT_INFILESIZE_LARGE, (curl_off_t)info.st_size);
+    }
     result.status = curl_easy_perform(curl);
     if (upload.read_error)
         result.status = CURLE_READ_ERROR;
     else if (result.status == CURLE_ABORTED_BY_CALLBACK)
         result.status = CURLE_LOGIN_DENIED;
-    result.read_complete = upload.remaining == 0;
+    result.read_complete = !verify && upload.remaining == 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.reply);
 
 cleanup:
     if (curl) curl_easy_cleanup(curl);
     curl_slist_free_all(addresses);
-    fclose(upload.file);
+    if (upload.file) fclose(upload.file);
     return result;
 }

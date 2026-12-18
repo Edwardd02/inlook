@@ -40,7 +40,7 @@ struct ServerDiscoveryTests {
         (["qiye163mx01.mxmail.netease.com"], "imap.qiye.163.com", "custom", "网易企业邮"),
         (["mxw.mxhichina.com"], "imap.qiye.aliyun.com", "custom", "阿里企业邮"),
         (["mx01.mail.icloud.com"], "imap.mail.me.com", "icloud", "iCloud"),
-        (["contoso-com.mail.protection.outlook.com"], "outlook.office365.com", "custom", "Microsoft"),
+        (["contoso-com.mail.protection.outlook.com"], "outlook.office365.com", "microsoft365", "Microsoft"),
     ])
     func hostedDomainsAreRecognisedFromMX(mx: [String], host: String, provider: String, hostedBy: String) {
         let r = ServerDiscovery.mapping(forMX: mx, domain: "example.edu")

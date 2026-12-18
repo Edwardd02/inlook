@@ -22,6 +22,9 @@ private struct DraftFields: Codable {
     var cc: String
     var bcc: String
     var subject: String
+    var automaticSignature: String?
+    var signatureTail: String?
+    var signatureEdited: Bool?
     var body: String
     var source: ComposeSource?
     var attachments: [DraftAttachment]
@@ -33,6 +36,9 @@ private struct DraftFields: Codable {
         cc = draft.cc
         bcc = draft.bcc
         subject = draft.subject
+        automaticSignature = draft.automaticSignature
+        signatureTail = draft.signatureTail
+        signatureEdited = draft.signatureEdited
         body = draft.body
         source = draft.source
         attachments = draft.attachments
@@ -45,6 +51,9 @@ private struct DraftFields: Codable {
         draft.cc = cc
         draft.bcc = bcc
         draft.subject = subject
+        draft.automaticSignature = automaticSignature
+        draft.signatureTail = signatureTail
+        draft.signatureEdited = signatureEdited
         draft.body = body
         draft.source = source
         draft.attachments = attachments

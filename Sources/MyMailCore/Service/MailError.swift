@@ -17,6 +17,9 @@ public enum MailError: Error, Sendable, Equatable {
     /// The organisation's admin does not allow inlook (data-model.md MailError.blockedByAdmin)
     case blockedByAdmin(domain: String, detail: String = "")
     /// The user did not grant mail access on Google's consent page (data-model.md MailError.googleScopeMissing)
+    case microsoftSignInFailed(String)
+    case microsoftReauth(String)
+    case microsoftAccessDenied(String)
     case googleScopeMissing
     /// The sign-in did not complete (data-model.md MailError.googleSignInFailed)
     case googleSignInFailed(String)
@@ -35,23 +38,26 @@ public enum MailError: Error, Sendable, Equatable {
         switch self {
         case .authenticationFailed(_, let provider):
             switch provider {
-            case "gmail": return "Gmail 拒绝登录"
-            case "qq", "163", "126": return "邮箱拒绝登录"
-            default: return "用户名或密码错误"
+            case "gmail": return L10n.tr("Gmail 拒绝登录")
+            case "qq", "163", "126": return L10n.tr("邮箱拒绝登录")
+            default: return L10n.tr("用户名或密码错误")
             }
-        case .imapDisabled: return "该邮箱尚未开启 IMAP 服务"
-        case .cannotConnect(let host, _): return "无法连接到服务器 \(host)"
-        case .timeout: return "连接超时"
-        case .connectionLost: return "连接中断"
-        case .server(let text): return "服务器返回错误：\(text)"
-        case .messageNotFound: return "服务器上找不到这封邮件"
-        case .diskFull: return "磁盘空间不足，同步已暂停"
-        case .credentialsMissing: return "钥匙串中找不到该账号的密码"
+        case .imapDisabled: return L10n.tr("该邮箱尚未开启 IMAP 服务")
+        case .cannotConnect(let host, _): return L10n.tr("无法连接到服务器 \(host)")
+        case .timeout: return L10n.tr("连接超时")
+        case .connectionLost: return L10n.tr("连接中断")
+        case .server(let text): return L10n.tr("服务器返回错误：\(text)")
+        case .messageNotFound: return L10n.tr("服务器上找不到这封邮件")
+        case .diskFull: return L10n.tr("磁盘空间不足，同步已暂停")
+        case .credentialsMissing: return L10n.tr("钥匙串中找不到该账号的密码")
         case .invalidAccount(let reason): return reason
-        case .reauthRequired: return "需要重新登录 Google 账号"
-        case .blockedByAdmin(let domain, _): return "\(domain) 的管理员不允许 inlook 访问邮件"
-        case .googleScopeMissing: return "没有获得访问邮件的权限"
-        case .googleSignInFailed: return "Google 登录没有完成"
+        case .reauthRequired: return L10n.tr("需要重新登录 Google 账号")
+        case .blockedByAdmin(let domain, _): return L10n.tr("\(domain) 的管理员不允许 inlook 访问邮件")
+        case .microsoftSignInFailed: return L10n.tr("Microsoft 登录没有完成")
+        case .microsoftReauth: return L10n.tr("需要重新登录 Microsoft 账号")
+        case .microsoftAccessDenied: return L10n.tr("Microsoft 邮箱访问受限")
+        case .googleScopeMissing: return L10n.tr("没有获得访问邮件的权限")
+        case .googleSignInFailed: return L10n.tr("Google 登录没有完成")
         }
     }
 
@@ -60,38 +66,40 @@ public enum MailError: Error, Sendable, Equatable {
         switch self {
         case .authenticationFailed(_, let provider):
             switch provider {
-            case "gmail": return "请使用“应用专用密码”而不是 Google 账号密码：开启两步验证后，在 myaccount.google.com/apppasswords 生成。"
-            case "qq", "163", "126": return "请使用“授权码”而不是登录密码，并确认已在网页版设置中开启 IMAP 服务。"
-            default: return "请检查密码；很多邮箱要求使用授权码或应用专用密码。"
+            case "gmail": return L10n.tr("请使用“应用专用密码”而不是 Google 账号密码：开启两步验证后，在 myaccount.google.com/apppasswords 生成。")
+            case "qq", "163", "126": return L10n.tr("请使用“授权码”而不是登录密码，并确认已在网页版设置中开启 IMAP 服务。")
+            default: return L10n.tr("请检查密码；很多邮箱要求使用授权码或应用专用密码。")
             }
-        case .imapDisabled: return "请登录邮箱网页版，在设置中开启 IMAP 服务后重试。"
-        case .cannotConnect: return "请检查网络连接，以及高级设置中的服务器地址和端口（通常为 993）。"
-        case .timeout: return "网络较慢或服务器无响应，稍后会自动重试，也可以按 ⌘R 立即重试。"
-        case .connectionLost: return "稍后会自动重试；已下载的邮件仍可阅读和搜索。"
-        case .server: return "稍后会自动重试；如果持续出现，请检查邮箱网页版是否正常。"
-        case .messageNotFound: return "它可能已在其他设备上被删除，下次同步后会从列表中移除。"
-        case .diskFull: return "请清理磁盘空间（至少留出 500 MB），空间足够后会自动继续。"
-        case .credentialsMissing: return "请删除此账号后重新添加。"
-        case .invalidAccount: return "请检查填写的内容后重试。"
+        case .imapDisabled: return L10n.tr("请登录邮箱网页版，在设置中开启 IMAP 服务后重试。")
+        case .cannotConnect: return L10n.tr("请检查网络连接，以及高级设置中的服务器地址和端口（通常为 993）。")
+        case .timeout: return L10n.tr("网络较慢或服务器无响应，稍后会自动重试，也可以按 ⌘R 立即重试。")
+        case .connectionLost: return L10n.tr("稍后会自动重试；已下载的邮件仍可阅读和搜索。")
+        case .server: return L10n.tr("稍后会自动重试；如果持续出现，请检查邮箱网页版是否正常。")
+        case .messageNotFound: return L10n.tr("它可能已在其他设备上被删除，下次同步后会从列表中移除。")
+        case .diskFull: return L10n.tr("请清理磁盘空间（至少留出 500 MB），空间足够后会自动继续。")
+        case .credentialsMissing: return L10n.tr("请删除此账号后重新添加。")
+        case .invalidAccount: return L10n.tr("请检查填写的内容后重试。")
         case .reauthRequired(let reason, _):
             let why = switch reason {
-            case .revoked: "你可能在 Google 账号里撤销了 inlook 的访问，或修改了密码。"
-            case .clientChanged: "inlook 的 Google 登录配置已更改。"
-            case .rejectedByServer: "Google 不再接受之前的登录。"
+            case .revoked: L10n.tr("你可能在 Google 账号里撤销了 inlook 的访问，或修改了密码。")
+            case .clientChanged: L10n.tr("inlook 的 Google 登录配置已更改。")
+            case .rejectedByServer: L10n.tr("Google 不再接受之前的登录。")
             }
-            return why + "重新登录后会继续收信，已下载的邮件都在。"
+            return why + L10n.tr("重新登录后会继续收信，已下载的邮件都在。")
         case .blockedByAdmin:
-            return "这不是密码问题。请联系学校或公司的 IT 部门，请他们允许 inlook 访问邮件；如果他们允许应用专用密码，也可以改用应用专用密码。"
+            return L10n.tr("这不是密码问题。请联系学校或公司的 IT 部门，请他们允许 inlook 访问邮件；如果他们允许应用专用密码，也可以改用应用专用密码。")
+        case .microsoftSignInFailed(let detail), .microsoftReauth(let detail), .microsoftAccessDenied(let detail):
+            return detail + L10n.tr("。已缓存的邮件和草稿会保留。")
         case .googleScopeMissing:
-            return "在 Google 授权页面上需要勾选允许访问邮件，inlook 才能收信。inlook 只会执行你明确发起的操作。"
-        case .googleSignInFailed: return "请重试；如果反复出现，请检查网络后再试。"
+            return L10n.tr("在 Google 授权页面上需要勾选允许访问邮件，inlook 才能收信。inlook 只会执行你明确发起的操作。")
+        case .googleSignInFailed: return L10n.tr("请重试；如果反复出现，请检查网络后再试。")
         }
     }
 
     /// Failures that retrying on a timer cannot fix: the user has to sign in again or change something.
     public var needsUserAction: Bool {
         switch self {
-        case .reauthRequired, .blockedByAdmin, .googleScopeMissing, .credentialsMissing, .authenticationFailed: true
+        case .microsoftReauth, .microsoftAccessDenied, .reauthRequired, .blockedByAdmin, .googleScopeMissing, .credentialsMissing, .authenticationFailed: true
         default: false
         }
     }

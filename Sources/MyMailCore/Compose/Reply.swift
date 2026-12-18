@@ -78,15 +78,15 @@ extension MailService {
             }
             result.missingReplyAddress = result.to.isEmpty && result.cc.isEmpty
             let quoted = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: "\n> ")
-            result.body = "\n\n\(date)，\(sender) 写道：\n> \(quoted)"
+            result.body = L10n.tr("\n\n\(date)，\(sender) 写道：\n> \(quoted)")
         } else {
-            result.body = "\n\n---------- 转发邮件 ----------\n发件人：\(sender)\n日期：\(date)\n主题：\(subject)\n\n\(text)"
+            result.body = L10n.tr("\n\n---------- 转发邮件 ----------\n发件人：\(sender)\n日期：\(date)\n主题：\(subject)\n\n\(text)")
             result.attachments = attachments.map {
                 DraftAttachment(filename: $0.filename, mimeType: $0.mimeType, originalAttachmentID: $0.id)
             }
         }
         result.incompleteBody = partial
-        if partial { result.body += "\n[原文未完整下载]" }
+        if partial { result.body += L10n.tr("\n[原文未完整下载]") }
         return result
     }
 

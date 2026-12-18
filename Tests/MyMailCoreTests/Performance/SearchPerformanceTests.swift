@@ -39,6 +39,8 @@ struct SearchPerformanceTests {
             let ids = try await store.idsForUIDs(folderID: inbox.id, Array(texts.keys))
             try await store.saveTexts(ids.map { (messageID: $0.value, text: texts[$0.key], html: nil, state: BodyState.complete) })
         }
+        let pinIDs = try await store.idsForUIDs(folderID: inbox.id, Array(1...1000).map(UInt32.init))
+        for id in pinIDs.values { try await store.setPinned(id, true) }
         print("100k 封合成邮件写入耗时：\(ContinuousClock.now - started)")
 
         for query in ["报销单", "发票", "invoice", "报销 发票", "budget 项目", "发件人42", "user42@example.com", "deadline", "42", "zz"] {

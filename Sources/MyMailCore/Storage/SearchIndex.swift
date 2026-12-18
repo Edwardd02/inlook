@@ -10,8 +10,8 @@ import Foundation
 /// one index read newest-first (`ORDER BY rowid DESC`) and stops as soon as a page is full; the other terms
 /// are checked per candidate with a rowid seek. Common words therefore cost no more than rare ones.
 enum SearchIndex {
-    static let shortTermNote = "关键词较短（少于 3 个字），只搜索发件人、收件人和主题"
-    static let incompleteNote = "历史邮件仍在同步，结果可能不完整"
+    static let shortTermNote = L10n.tr("关键词较短（少于 3 个字），只搜索发件人、收件人和主题")
+    static let incompleteNote = L10n.tr("历史邮件仍在同步，结果可能不完整")
 
     enum Kind { case trigram, bigram, short }
 

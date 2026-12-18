@@ -44,7 +44,7 @@ def stop():
     sys.exit(0)
 
 
-if scenario in ("password", "noTLS"):
+if scenario in ("password", "noTLS", "verifyStartTLS"):
     send(b"220 test")
     assert read().startswith(b"EHLO ")
     send(b"250-test")
@@ -59,7 +59,7 @@ try:
 except (ssl.SSLError, ConnectionError):
     assert scenario in ("wrongHost", "untrusted")
     sys.exit(0)
-if scenario != "password":
+if scenario not in ("password", "verifyStartTLS"):
     send(b"220 test")
 if scenario in ("wrongHost", "untrusted"):
     stop()
@@ -84,6 +84,10 @@ if scenario == "badAuth":
     send(b"535 test-only")
     stop()
 send(b"235 OK")
+if scenario in ("verify", "verifyStartTLS"):
+    assert read() == b"NOOP"
+    send(b"250 OK")
+    stop()
 assert read() == b"MAIL FROM:<sender@example.org>"
 send(b"250 OK")
 assert read() == b"RCPT TO:<first@example.org>"

@@ -9,20 +9,20 @@ struct SidebarView: View {
         @Bindable var model = model
         List(selection: $model.sidebarSelection) {
             Section {
-                Label("全部收件箱", systemImage: "tray.2")
+                Label(L10n.tr("全部收件箱"), systemImage: "tray.2")
                     .badge(model.unread.total)
                     .tag(SidebarItem.allInboxes)
-                Label("草稿", systemImage: "doc.text")
+                Label(L10n.tr("草稿"), systemImage: "doc.text")
                     .badge(model.drafts.count)
                     .tag(SidebarItem.drafts)
             }
             ForEach(model.accounts) { account in
                 Section {
-                    Label("收件箱", systemImage: "tray")
+                    Label(L10n.tr("收件箱"), systemImage: "tray")
                         .badge(model.unread.byAccount[account.id] ?? 0)
                         .tag(SidebarItem.folder(account.id, .inbox))
                         .contextMenu { actions(account) }
-                    Label("已发送", systemImage: "paperplane")
+                    Label(L10n.tr("已发送"), systemImage: "paperplane")
                         .tag(SidebarItem.folder(account.id, .sent))
                         .contextMenu { actions(account) }
                     AccountStatusLine(status: model.statuses[account.id], account: account)
@@ -39,27 +39,27 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
                 Button { model.showingAddAccount = true } label: {
-                    Label("添加账号", systemImage: "plus")
+                    Label(L10n.tr("添加账号"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
             }
             .padding(14)
         }
-        .alert("删除账号？", isPresented: Binding(get: { pendingRemoval != nil },
+        .alert(L10n.tr("删除账号？"), isPresented: Binding(get: { pendingRemoval != nil },
                                              set: { if !$0 { pendingRemoval = nil } }),
                presenting: pendingRemoval) { account in
-            Button("删除账号", role: .destructive) { model.remove(account) }
-            Button("取消", role: .cancel) {}
+            Button(L10n.tr("删除账号"), role: .destructive) { model.remove(account) }
+            Button(L10n.tr("取消"), role: .cancel) {}
         } message: { account in
-            Text("将移除 \(account.email) 的本地邮件、草稿及附件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。")
+            Text(L10n.tr("将移除 \(account.email) 的本地邮件、草稿及附件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。"))
         }
         .onChange(of: model.sidebarSelection) { model.sidebarChanged() }
     }
 
     @ViewBuilder private func actions(_ account: Account) -> some View {
-        Button("立即收信") { model.refresh(account.id) }
+        Button(L10n.tr("立即收信")) { model.refresh(account.id) }
         Divider()
-        Button("删除账号…", role: .destructive) { pendingRemoval = account }
+        Button(L10n.tr("删除账号…"), role: .destructive) { pendingRemoval = account }
     }
 
     private func formatted(_ bytes: Int64) -> String {
@@ -85,14 +85,14 @@ struct AccountStatusLine: View {
             case .paused(let e)?: errorButton(e, paused: true)
             default:
                 if let last = status?.lastSuccess {
-                    Text("已同步 \(last.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))")
+                    Text(L10n.tr("已同步 \(last.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))"))
                 } else {
-                    Text("尚未同步")
+                    Text(L10n.tr("尚未同步"))
                 }
             }
             ForEach([FolderRole.inbox, .sent], id: \.self) { role in
                 if let p = status?.backfill[role], p.total > 0, !p.isComplete {
-                    Text("\(role == .inbox ? "收件箱" : "已发送") \(p.synced.formatted()) / \(p.total.formatted())")
+                    Text("\(role == .inbox ? L10n.tr("收件箱") : L10n.tr("已发送")) \(p.synced.formatted()) / \(p.total.formatted())")
                     ProgressView(value: Double(p.synced), total: Double(p.total))
                 }
             }
@@ -104,9 +104,11 @@ struct AccountStatusLine: View {
     /// Google sign-in problems get a short label and a 重新登录 button (contracts/ui.md 侧边栏).
     private func googleLabel(_ e: MailError) -> (title: String, action: String)? {
         switch e {
-        case .reauthRequired: ("需要重新登录", "重新登录")
-        case .blockedByAdmin: ("被管理员拦截", "重新尝试登录")
-        case .googleScopeMissing: ("缺少邮件权限", "重新登录")
+        case .microsoftReauth: (L10n.tr("需要重新登录"), L10n.tr("重新登录"))
+        case .microsoftAccessDenied: (L10n.tr("Microsoft 访问受限"), L10n.tr("重新登录"))
+        case .reauthRequired: (L10n.tr("需要重新登录"), L10n.tr("重新登录"))
+        case .blockedByAdmin: (L10n.tr("被管理员拦截"), L10n.tr("重新尝试登录"))
+        case .googleScopeMissing: (L10n.tr("缺少邮件权限"), L10n.tr("重新登录"))
         default: nil
         }
     }
@@ -114,7 +116,7 @@ struct AccountStatusLine: View {
     private func errorButton(_ e: MailError, paused: Bool) -> some View {
         let detail = [e.userMessage, e.advice, e.serverDetail].compactMap { $0 }.joined(separator: "\n")
         let google = googleLabel(e)
-        let canSignIn = google != nil && model.googleSignInAvailable && account != nil
+        let canSignIn = google != nil && (account?.auth == .microsoft ? model.microsoftSignInAvailable : model.googleSignInAvailable) && account != nil
         return Button { showDetails.toggle() } label: {
             Label(google?.title ?? e.userMessage, systemImage: paused ? "pause.circle" : google != nil ? "person.crop.circle.badge.exclamationmark" : "exclamationmark.triangle")
                 .lineLimit(2)
@@ -128,7 +130,7 @@ struct AccountStatusLine: View {
                 Text(e.advice).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let server = e.serverDetail {
-                    DisclosureGroup("详细信息") {
+                    DisclosureGroup(L10n.tr("详细信息")) {
                         Text(server).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -138,8 +140,10 @@ struct AccountStatusLine: View {
                 if canSignIn, let account, let google {
                     HStack {
                         Spacer()
-                        if model.waitingForGoogleAccountID == account.id {
-                            Button("取消登录") { model.googleSignIn.cancel() }
+                        if model.waitingForMicrosoftAccountID == account.id {
+                            Button(L10n.tr("取消登录")) { model.microsoftSignIn.cancel() }
+                        } else if model.waitingForGoogleAccountID == account.id {
+                            Button(L10n.tr("取消登录")) { model.googleSignIn.cancel() }
                         } else {
                             Button(google.action) {
                                 showDetails = false

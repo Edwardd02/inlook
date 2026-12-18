@@ -2,7 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>zh-Hans</string><string>en</string><string>ja</string></array>
     <key>CFBundleExecutable</key><string>inlook</string>
     <key>CFBundleIconFile</key><string>inlook.icns</string>
     <key>CFBundleIdentifier</key><string>local.inlook.app</string>

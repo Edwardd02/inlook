@@ -102,7 +102,7 @@ public actor MailStore {
                       .int(Int64(a.port)), .text(a.username), .double(a.createdAt.timeIntervalSince1970),
                       .text(a.auth.rawValue)])
         } catch let e as DatabaseError where e.isConstraint {
-            throw MailError.invalidAccount("这个邮箱已经添加过了")
+            throw MailError.invalidAccount(L10n.tr("这个邮箱已经添加过了"))
         }
     }
 
@@ -114,6 +114,7 @@ public actor MailStore {
                                createdAt: Date(timeIntervalSince1970: r.double(7)),
                                auth: AuthMethod(rawValue: r.text(8)) ?? .password))
         }
+        for i in out.indices { out[i].smtp = try smtpSettings(accountID: out[i].id) }
         return out
     }
 
@@ -167,7 +168,7 @@ public actor MailStore {
 
     /// Removes a folder and its local mail (used when the server no longer has it; tests simulate 001 accounts).
     public func removeFolder(accountID: String, role: FolderRole) throws {
-        try db.transaction {
+        _ = try db.transaction {
             try db.run("DELETE FROM folder WHERE account_id = ? AND role = ?", [.text(accountID), .text(role.rawValue)])
         }
     }
@@ -199,6 +200,8 @@ public actor MailStore {
     /// The server reset the mailbox (UIDVALIDITY changed): drop everything local and start over.
     public func resetFolder(id: Int64, uidValidity: UInt32) throws {
         try db.transaction {
+            try db.run("DELETE FROM moved_attention WHERE folder_id=?", [.int(id)])
+            try db.run("DELETE FROM arrival_baseline WHERE folder_id=?", [.int(id)])
             try db.run("DELETE FROM message WHERE folder_id = ?", [.int(id)])
             try db.run("""
                 UPDATE folder SET uid_validity = ?, uid_next = 0, highest_modseq = NULL, max_uid = 0,
@@ -212,11 +215,15 @@ public actor MailStore {
 
     /// Inserts new messages (existing `(folder, uid)` pairs are skipped). Returns how many were added.
     @discardableResult
-    public func insertMessages(folderID: Int64, _ messages: [NewMessage]) throws -> Int {
+    public func insertMessages(folderID: Int64, _ messages: [NewMessage], trackArrivals: Bool = false) throws -> Int {
         guard !messages.isEmpty else { return 0 }
         let encoder = JSONEncoder()
+        let currentFolder = try folder(id: folderID)
+        let sent = currentFolder?.role == .sent
         return try db.transaction {
             var inserted = 0
+            let floor = trackArrivals ? try db.scalar("SELECT max_uid FROM arrival_baseline WHERE folder_id=?", [.int(folderID)]) : Int64.max
+            let notify = try trackArrivals && (db.scalar("SELECT enabled FROM attention_settings WHERE id=1") == 1)
             for m in messages {
                 let hasAttachments = m.layout.map(\.hasVisibleAttachments) ?? (m.contentType == "multipart/mixed")
                 let noText = m.layout.map { $0.textParts.isEmpty } ?? false
@@ -244,9 +251,25 @@ public actor MailStore {
                         attempts += 1
                     }
                 }
+                try indexAddresses(id: id, fromName: m.fromName, from: m.fromAddress, to: m.to, cc: m.cc, sent: sent)
+                var moved = false
+                try db.query("SELECT pinned_at FROM moved_attention WHERE folder_id=? AND validity=? AND uid=?",
+                    [.int(folderID), .int(Int64(currentFolder?.uidValidity ?? 0)), .int(Int64(m.uid))]) { row in
+                    moved = true
+                    if !row.isNull(0) { try db.run("INSERT OR REPLACE INTO mail_pin VALUES(?,?)", [.int(id), .double(row.double(0))]) }
+                }
+                if moved {
+                    try db.run("DELETE FROM moved_attention WHERE folder_id=? AND validity=? AND uid=?", [.int(folderID), .int(Int64(currentFolder?.uidValidity ?? 0)), .int(Int64(m.uid))])
+                }
+                if notify && !moved && Int64(m.uid) > floor && !m.seen {
+                    try db.run("INSERT OR IGNORE INTO arrival_pending VALUES(?)", [.int(id)])
+                }
                 inserted += 1
                 if let layout = m.layout { try insertAttachments(messageID: id, layout.attachments) }
                 try writeIndex(messageID: id, body: "")
+            }
+            if trackArrivals, let newest = messages.map(\.uid).max() {
+                try db.run("UPDATE arrival_baseline SET max_uid=MAX(max_uid,?) WHERE folder_id=?", [.int(Int64(newest)), .int(folderID)])
             }
             return inserted
         }
@@ -481,6 +504,9 @@ public actor MailStore {
                                 messageID: r.optionalText(18),
                                 replyContext: r.optionalText(19).flatMap { try? VersionedJSON<ReplyContext>.decode($0) })
         }
+        if out != nil {
+            try db.query("SELECT created_at FROM mail_pin WHERE message_id=?", [.int(id)]) { out?.summary.pinnedAt = Date(timeIntervalSince1970: $0.double(0)) }
+        }
         return out
     }
 
@@ -555,15 +581,30 @@ public actor MailStore {
     }
 
     /// One page of messages in a scope, newest first, filtered by the search query (FR-026～FR-030, FR-105).
-    public func page(scope: Scope, query: String, offset: Int, limit: Int) throws -> MessagePage {
+    public func page(scope: Scope, query: String, offset: Int, limit: Int, excludingPinned: Bool = false) throws -> MessagePage {
         let c = Self.scopeCondition(scope)
-        let q = SearchIndex.pageQuery(columns: Self.summaryColumns, scope: c.sql, scopeArgs: c.args,
-                                      query: query, offset: offset, limit: limit + 1)
-        var items: [MessageSummary] = []
-        try db.query(q.sql, q.args) { items.append(summaryRow($0)) }
-        let hasMore = items.count > limit
-        if hasMore { items.removeLast() }
-        return MessagePage(items: items, hasMore: hasMore, searchNote: q.note)
+        let pinnedQuery = SearchIndex.pageQuery(columns: Self.summaryColumns + ", (SELECT created_at FROM mail_pin WHERE message_id=m.id)",
+            scope: c.sql + " AND m.id IN (SELECT message_id FROM mail_pin)", scopeArgs: c.args,
+            query: query, offset: 0, limit: Int(Int32.max))
+        var pins: [MessageSummary] = []
+        try db.query(pinnedQuery.sql, pinnedQuery.args) { row in
+            var summary = summaryRow(row)
+            summary.pinnedAt = Date(timeIntervalSince1970: row.double(11))
+            pins.append(summary)
+        }
+        pins.sort { $0.pinnedAt == $1.pinnedAt ? $0.id > $1.id : $0.pinnedAt! > $1.pinnedAt! }
+        let count = pins.count
+        var items = excludingPinned ? [] : Array(pins.dropFirst(max(0, offset)).prefix(max(0, limit)))
+        let ordinaryOffset = excludingPinned ? offset : max(0, offset - count)
+        let q = SearchIndex.pageQuery(columns: Self.summaryColumns, scope: c.sql + " AND m.id NOT IN (SELECT message_id FROM mail_pin)", scopeArgs: c.args,
+                                      query: query, offset: ordinaryOffset, limit: max(1, limit - items.count + 1))
+        var ordinary: [MessageSummary] = []
+        try db.query(q.sql, q.args) { ordinary.append(summaryRow($0)) }
+        let morePins = !excludingPinned && offset + items.count < count
+        items += ordinary
+        let hasMore = morePins || items.count > limit
+        items = Array(items.prefix(max(0, limit)))
+        return MessagePage(items: items, hasMore: hasMore, searchNote: q.note, pinnedCount: count)
     }
 
     /// Ids of every unread message in the scope and search (FR-101), for “全部标为已读”.

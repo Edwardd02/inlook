@@ -5,29 +5,50 @@ import MyMailCore
 struct SettingsView: View {
     var body: some View {
         TabView {
-            GeneralSettings().tabItem { Label("通用", systemImage: "gearshape") }
-            AccountsSettings().tabItem { Label("账号", systemImage: "person.crop.circle") }
-            StorageSettings().tabItem { Label("存储", systemImage: "internaldrive") }
-            SpamSendersSettings().tabItem { Label("垃圾发件人", systemImage: "hand.raised") }
+            GeneralSettings().tabItem { Label(L10n.tr("通用"), systemImage: "gearshape") }
+            AccountsSettings().tabItem { Label(L10n.tr("账号"), systemImage: "person.crop.circle") }
+            StorageSettings().tabItem { Label(L10n.tr("存储"), systemImage: "internaldrive") }
+            SpamSendersSettings().tabItem { Label(L10n.tr("垃圾发件人"), systemImage: "hand.raised") }
         }
-        .frame(width: 560, height: 380)
+        .frame(width: 740, height: 460)
     }
 }
 
 private struct GeneralSettings: View {
+    @Environment(AppModel.self) private var model
     @AppStorage("blockRemoteImages") private var blockRemoteImages = false
+    @AppStorage(L10n.preferenceKey) private var interfaceLanguage = "system"
 
     var body: some View {
         Form {
             Section {
-                Toggle("默认阻止远程图片", isOn: $blockRemoteImages)
-                Text("开启后，邮件中来自网络的图片默认不加载（可防止发件人知道你何时打开了邮件），可以逐封点“显示图片”。邮件中的脚本始终不会运行。")
+                Picker(L10n.tr("界面语言"), selection: $interfaceLanguage) {
+                    Text(L10n.tr("跟随系统")).tag("system")
+                    Text(verbatim: "简体中文").tag("zh-Hans")
+                    Text(verbatim: "English").tag("en")
+                    Text(verbatim: "日本語").tag("ja")
+                }
+                Text(L10n.tr("更改语言后，请退出并重新打开 inlook。"))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section(L10n.tr("新邮件提醒")) {
+                Toggle(L10n.tr("Dock 显示未读数"), isOn: Binding(get: { model.attention.dockEnabled }, set: { model.attention.setDock($0) }))
+                Toggle(L10n.tr("新邮件系统通知"), isOn: Binding(get: { model.attention.notificationsEnabled }, set: { enabled in Task { await model.attention.setNotifications(enabled) } }))
+                    .disabled(model.attention.requestingPermission)
+                Text(model.attention.permissionDescription).font(.callout).foregroundStyle(.secondary)
+                if let error = model.attention.error { Text(error).font(.callout).foregroundStyle(.red) }
+                Button(L10n.tr("打开系统通知设置")) { model.attention.openSystemSettings() }
+            }
+            Section {
+                Toggle(L10n.tr("默认阻止远程图片"), isOn: $blockRemoteImages)
+                Text(L10n.tr("开启后，邮件中来自网络的图片默认不加载（可防止发件人知道你何时打开了邮件），可以逐封点“显示图片”。邮件中的脚本始终不会运行。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)
+        .onChange(of: interfaceLanguage) { _, language in L10n.selectLanguage(language) }
     }
 }
 
@@ -35,11 +56,12 @@ private struct AccountsSettings: View {
     @Environment(AppModel.self) private var model
     @State private var pendingRemoval: Account?
     @State private var adding = false
+    @State private var editing: Account?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if model.accounts.isEmpty {
-                ContentUnavailableView("还没有添加邮箱", systemImage: "tray")
+                ContentUnavailableView(L10n.tr("还没有添加邮箱"), systemImage: "tray")
             } else {
                 List(model.accounts) { account in
                     HStack(alignment: .top) {
@@ -51,21 +73,30 @@ private struct AccountsSettings: View {
                         Spacer()
                         if model.googleSignInAvailable && account.provider == "gmail" {
                             if model.waitingForGoogleAccountID == account.id {
-                                Button("取消登录") { model.googleSignIn.cancel() }
+                                Button(L10n.tr("取消登录")) { model.googleSignIn.cancel() }
                                     .controlSize(.small)
                             } else if account.auth == .password {
-                                Button("改用 Google 登录…") { model.signInAgain(account) }
+                                Button(L10n.tr("改用 Google 登录…")) { model.signInAgain(account) }
                                     .controlSize(.small)
                                     .disabled(model.signingIn.contains(account.id))
                             } else if needsSignIn(account) {
-                                Button("重新登录…") { model.signInAgain(account) }
+                                Button(L10n.tr("重新登录…")) { model.signInAgain(account) }
                                     .controlSize(.small)
                                     .disabled(model.signingIn.contains(account.id))
                             }
                         }
-                        Button("立即收信") { model.refresh(account.id) }
+                        if account.host.lowercased() == "outlook.office365.com" {
+                            if model.waitingForMicrosoftAccountID == account.id {
+                                Button(L10n.tr("取消登录")) { model.microsoftSignIn.cancel() }.controlSize(.small)
+                            } else {
+                                Button(account.auth == .microsoft ? L10n.tr("重新登录…") : L10n.tr("改用 Microsoft 登录…")) { model.signInAgain(account) }
+                                    .controlSize(.small).disabled(!model.microsoftSignInAvailable || model.signingIn.contains(account.id))
+                            }
+                        }
+                        Button(L10n.tr("写信设置…")) { editing = account }.controlSize(.small)
+                        Button(L10n.tr("立即收信")) { model.refresh(account.id) }
                             .controlSize(.small)
-                        Button("删除…", role: .destructive) { pendingRemoval = account }
+                        Button(L10n.tr("删除…"), role: .destructive) { pendingRemoval = account }
                             .controlSize(.small)
                     }
                     .padding(.vertical, 4)
@@ -73,25 +104,27 @@ private struct AccountsSettings: View {
             }
             Divider()
             HStack {
-                Button { adding = true } label: { Label("添加账号…", systemImage: "plus") }
+                Button { adding = true } label: { Label(L10n.tr("添加账号…"), systemImage: "plus") }
                 Spacer()
             }
             .padding(10)
         }
+        .sheet(item: $editing) { account in ComposeAccountSettings(account: account) }
         .sheet(isPresented: $adding) { AddAccountView() }
-        .alert("删除账号？", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+        .alert(L10n.tr("删除账号？"), isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                presenting: pendingRemoval) { account in
-            Button("删除账号", role: .destructive) { model.remove(account) }
-            Button("取消", role: .cancel) {}
+            Button(L10n.tr("删除账号"), role: .destructive) { model.remove(account) }
+            Button(L10n.tr("取消"), role: .cancel) {}
         } message: { account in
-            Text("将移除 \(account.email) 的本地邮件、草稿及附件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。")
+            Text(L10n.tr("将移除 \(account.email) 的本地邮件、草稿及附件、缓存和钥匙串凭据。只删除本机数据，不影响服务器上的邮件。"))
         }
     }
 
     /// FR-224
     private func signInMethod(_ account: Account) -> String {
-        if account.auth == .google { return "Google 登录" }
-        return Provider.find(id: account.provider)?.passwordLabel ?? "密码"
+        if account.auth == .microsoft { return L10n.tr("Microsoft 登录") }
+        if account.auth == .google { return L10n.tr("Google 登录") }
+        return Provider.find(id: account.provider)?.passwordLabel ?? L10n.tr("密码")
     }
 
     private func needsSignIn(_ account: Account) -> Bool {
@@ -105,18 +138,18 @@ private struct StorageSettings: View {
 
     var body: some View {
         Form {
-            Section("本地占用") {
-                LabeledContent("邮件数据（正文与索引）", value: bytes(model.storage.databaseBytes))
-                LabeledContent("附件与图片缓存", value: bytes(model.storage.cacheBytes))
-                LabeledContent("合计", value: bytes(model.storage.total)).fontWeight(.medium)
+            Section(L10n.tr("本地占用")) {
+                LabeledContent(L10n.tr("邮件数据（正文与索引）"), value: bytes(model.storage.databaseBytes))
+                LabeledContent(L10n.tr("附件与图片缓存"), value: bytes(model.storage.cacheBytes))
+                LabeledContent(L10n.tr("合计"), value: bytes(model.storage.total)).fontWeight(.medium)
             }
             Section {
                 HStack {
-                    Text("缓存是打开过的附件和图片，清理后需要时会重新下载。")
+                    Text(L10n.tr("缓存是打开过的附件和图片，清理后需要时会重新下载。"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("清理缓存") { model.clearCache() }
+                    Button(L10n.tr("清理缓存")) { model.clearCache() }
                         .disabled(model.storage.cacheBytes == 0)
                 }
             }
@@ -133,12 +166,12 @@ private struct SpamSendersSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("这些发件人的邮件会进入“其它”。移除后，他们的邮件回到“主要”。")
+            Text(L10n.tr("这些发件人的邮件会进入“其它”。移除后，他们的邮件回到“主要”。"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .padding([.horizontal, .top], 12)
             if model.spamSenders.isEmpty {
-                ContentUnavailableView("没有被标为垃圾的发件人", systemImage: "hand.raised")
+                ContentUnavailableView(L10n.tr("没有被标为垃圾的发件人"), systemImage: "hand.raised")
             } else {
                 List(model.spamSenders) { sender in
                     HStack {
@@ -149,7 +182,7 @@ private struct SpamSendersSettings: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("移除") { model.removeSpamSender(sender.address) }
+                        Button(L10n.tr("移除")) { model.removeSpamSender(sender.address) }
                             .controlSize(.small)
                     }
                 }

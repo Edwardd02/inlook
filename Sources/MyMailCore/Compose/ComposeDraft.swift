@@ -27,6 +27,7 @@ public struct DraftAttachment: Codable, Identifiable, Equatable, Sendable {
     public var size: Int64 = 0
     public var state: State = .preparing
     public var originalAttachmentID: Int64?
+    public var failureReason: String?
 }
 
 extension DraftAttachment {
@@ -44,6 +45,9 @@ public struct ComposeDraft: Codable, Identifiable, Equatable, Sendable {
     public var bcc = ""
     public var subject = ""
     public var body = ""
+    public var automaticSignature: String?
+    public var signatureTail: String?
+    public var signatureEdited: Bool?
     public var source: ComposeSource?
     public var attachments: [DraftAttachment] = []
     public var missingReplyAddress = false
@@ -67,16 +71,17 @@ public struct DraftSummary: Identifiable, Equatable, Sendable {
 }
 
 public enum ComposeError: Error, Equatable, LocalizedError {
-    case invalidField(String), missingAttachment(String), unavailableAccount, staleDraft, busy, saveFailed
+    case configurationFailed(String), invalidField(String), missingAttachment(String), unavailableAccount, staleDraft, busy, saveFailed
 
     public var errorDescription: String? {
         switch self {
-        case .invalidField(let field): "请检查\(field)格式"
-        case .missingAttachment(let name): "无法读取“\(name)”，请移除或重新选择"
-        case .unavailableAccount: "此账号无法发信，请切换发件人或检查登录状态"
-        case .staleDraft: "草稿已更改或已移除，请检查草稿列表"
-        case .busy: "邮件正在处理，请稍候"
-        case .saveFailed: "草稿未保存，请检查磁盘空间后重试"
+        case .configurationFailed(let reason): reason
+        case .invalidField(let field): L10n.tr("请检查\(field)格式")
+        case .missingAttachment(let name): L10n.tr("无法读取“\(name)”，请移除或重新选择")
+        case .unavailableAccount: L10n.tr("此账号无法发信，请切换发件人或检查登录状态")
+        case .staleDraft: L10n.tr("草稿已更改或已移除，请检查草稿列表")
+        case .busy: L10n.tr("邮件正在处理，请稍候")
+        case .saveFailed: L10n.tr("草稿未保存，请检查磁盘空间后重试")
         }
     }
 }

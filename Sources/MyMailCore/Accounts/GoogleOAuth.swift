@@ -195,9 +195,9 @@ public struct GoogleAuthRequest: Sendable {
 
     /// The authorization code from the callback; nil when the user declined (FR-206).
     public func authorizationCode(from callback: URL) throws(MailError) -> String? {
-        guard matchesCallback(callback) else { throw .googleSignInFailed("state 不一致") }
+        guard matchesCallback(callback) else { throw .googleSignInFailed(L10n.tr("state 不一致")) }
         guard let components = URLComponents(url: callback, resolvingAgainstBaseURL: false) else {
-            throw .googleSignInFailed("回调地址无法解析")
+            throw .googleSignInFailed(L10n.tr("回调地址无法解析"))
         }
         var query: [String: String] = [:]
         for item in components.queryItems ?? [] { query[item.name] = item.value ?? "" }
@@ -206,14 +206,14 @@ public struct GoogleAuthRequest: Sendable {
             if error == "access_denied" { return nil }
             throw GoogleOAuthClient.classify(error: error, description: description, domain: Self.domain(of: loginHint))
         }
-        guard let code = query["code"], !code.isEmpty else { throw .googleSignInFailed("回调中没有授权码") }
+        guard let code = query["code"], !code.isEmpty else { throw .googleSignInFailed(L10n.tr("回调中没有授权码")) }
         return code
     }
 
     static func domain(of email: String?) -> String {
-        guard let email, let at = email.lastIndex(of: "@") else { return "你所在组织" }
+        guard let email, let at = email.lastIndex(of: "@") else { return L10n.tr("你所在组织") }
         let domain = email[email.index(after: at)...]
-        return domain.isEmpty ? "你所在组织" : String(domain)
+        return domain.isEmpty ? L10n.tr("你所在组织") : String(domain)
     }
 }
 
@@ -247,15 +247,15 @@ public struct GoogleOAuthClient: Sendable {
         ], domain: GoogleAuthRequest.domain(of: request.loginHint))
         let access = try Self.accessToken(from: json, fetchedAt: started)
         guard let refresh = json["refresh_token"] as? String, !refresh.isEmpty else {
-            throw .googleSignInFailed("Google 没有返回长期登录凭据")
+            throw .googleSignInFailed(L10n.tr("Google 没有返回长期登录凭据"))
         }
         let scope = json["scope"] as? String ?? ""
         guard Self.grants(scope, GoogleOAuthConfig.mailScope) else { throw .googleScopeMissing }
         guard let idToken = json["id_token"] as? String, let claims = Self.claims(ofIDToken: idToken),
               let email = (claims["email"] as? String)?.lowercased(), !email.isEmpty else {
-            throw .googleSignInFailed("Google 没有返回邮箱地址")
+            throw .googleSignInFailed(L10n.tr("Google 没有返回邮箱地址"))
         }
-        guard Self.isTrue(claims["email_verified"]) else { throw .googleSignInFailed("Google 账号的邮箱地址尚未验证") }
+        guard Self.isTrue(claims["email_verified"]) else { throw .googleSignInFailed(L10n.tr("Google 账号的邮箱地址尚未验证")) }
         return GoogleAuthorization(email: email, refreshToken: refresh, accessToken: access,
                                    scope: scope, clientID: request.clientID)
     }
@@ -263,7 +263,7 @@ public struct GoogleOAuthClient: Sendable {
     /// A fresh access token for a saved grant (FR-209, FR-211).
     public func refresh(_ grant: GoogleGrant) async throws(MailError) -> AccessToken {
         guard grant.clientID == config.clientID else {
-            throw .reauthRequired(.clientChanged, detail: "保存的登录来自另一个 Google 登录客户端")
+            throw .reauthRequired(.clientChanged, detail: L10n.tr("保存的登录来自另一个 Google 登录客户端"))
         }
         let started = now()
         let json = try await post([
@@ -330,7 +330,7 @@ public struct GoogleOAuthClient: Sendable {
 
     static func accessToken(from json: [String: Any], fetchedAt: Date) throws(MailError) -> AccessToken {
         guard let value = json["access_token"] as? String, !value.isEmpty else {
-            throw .googleSignInFailed("Google 没有返回访问凭据")
+            throw .googleSignInFailed(L10n.tr("Google 没有返回访问凭据"))
         }
         let seconds = (json["expires_in"] as? NSNumber)?.doubleValue ?? 3600
         return AccessToken(value: value, expiresAt: fetchedAt.addingTimeInterval(seconds))

@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "inlook",
+    defaultLocalization: "zh-Hans",
     platforms: [.macOS(.v15)],
     products: [
         .executable(name: "inlook", targets: ["inlook"]),
@@ -16,6 +17,7 @@ let package = Package(
             name: "MyMailCore",
             dependencies: ["CSMTP"],
             path: "Sources/MyMailCore",
+            resources: [.process("Resources")],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .executableTarget(

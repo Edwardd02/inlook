@@ -12,19 +12,19 @@ struct MessageListView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             if model.showsCategoryPicker {
-                Picker("分类", selection: $model.category) {
-                    Text(label("主要", model.unreadCount(for: .primary))).tag(MailCategory.primary)
-                    Text(label("其它", model.unreadCount(for: .other))).tag(MailCategory.other)
+                Picker(L10n.tr("分类"), selection: $model.category) {
+                    Text(label(L10n.tr("主要"), model.unreadCount(for: .primary))).tag(MailCategory.primary)
+                    Text(label(L10n.tr("其它"), model.unreadCount(for: .other))).tag(MailCategory.other)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .padding(.horizontal, 10)
                 .padding(.top, 10)
-                .help("“其它”包含垃圾箱中的邮件，以及你标为垃圾的发件人发来的邮件")
+                .help(L10n.tr("“其它”包含垃圾箱中的邮件，以及你标为垃圾的发件人发来的邮件"))
             }
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索发件人、主题、正文", text: $model.searchText)
+                TextField(L10n.tr("搜索发件人、主题、正文"), text: $model.searchText)
                     .textFieldStyle(.plain)
                     .focused($focus, equals: .search)
                     .onExitCommand { clearSearch() }
@@ -34,7 +34,7 @@ struct MessageListView: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("清空搜索（Esc）")
+                    .help(L10n.tr("清空搜索（Esc）"))
                 }
             }
             .padding(8)
@@ -83,23 +83,20 @@ struct MessageListView: View {
     private var messageList: some View {
         @Bindable var model = model
         return List(selection: $model.selectedMessageID) {
-            ForEach(model.messages) { message in
-                MessageRow(message: message, accountLabel: accountLabel(for: message))
-                    .tag(message.id)
-                    .onAppear {
-                        if message.id == model.messages.last?.id { model.loadMore() }
+            if model.pinnedCount > 0 {
+                Section {
+                    if !model.pinsCollapsed {
+                        ForEach(model.messages.filter { $0.pinnedAt != nil }) { message in row(message) }
                     }
-                    .contextMenu {
-                        Button(message.seen ? "标为未读" : "标为已读") { model.setSeen(message.id, !message.seen) }
-                        if message.folderRole != .sent {
-                            Divider()
-                            if model.category == .other || message.folderRole == .junk {
-                                Button("不是垃圾邮件") { model.toggleSpam(message.id) }
-                            } else {
-                                Button("标为垃圾邮件") { model.toggleSpam(message.id) }
-                            }
-                        }
-                    }
+                } header: {
+                    Button { model.pinsCollapsed.toggle() } label: {
+                        Label(L10n.tr("置顶 · \(model.pinnedCount)"), systemImage: model.pinsCollapsed ? "chevron.right" : "chevron.down")
+                    }.buttonStyle(.plain).accessibilityLabel(model.pinsCollapsed ? L10n.tr("展开置顶") : L10n.tr("折叠置顶"))
+                }
+            }
+            ForEach(model.messages.filter { $0.pinnedAt == nil }) { message in row(message) }
+            if model.hasMore {
+                Button(L10n.tr("加载更多邮件")) { model.loadMore() }.onAppear { model.loadMore() }
             }
         }
         .listStyle(.inset)
@@ -115,11 +112,11 @@ struct MessageListView: View {
             }
         }
         .overlay {
-            if model.messages.isEmpty {
+            if model.messages.isEmpty && model.pinnedCount == 0 {
                 if model.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                     ContentUnavailableView(emptyTitle, systemImage: "tray")
                 } else {
-                    ContentUnavailableView("没有找到包含“\(model.searchText)”的邮件", systemImage: "magnifyingglass")
+                    ContentUnavailableView(L10n.tr("没有找到包含“\(model.searchText)”的邮件"), systemImage: "magnifyingglass")
                 }
             }
         }
@@ -132,22 +129,36 @@ struct MessageListView: View {
         }
     }
 
+    private func row(_ message: MessageSummary) -> some View {
+        MessageRow(message: message, accountLabel: accountLabel(for: message), togglePin: { model.togglePin(message.id) })
+            .tag(message.id)
+            .onAppear { if message.id == model.messages.last?.id { model.loadMore() } }
+            .contextMenu {
+                Button(message.pinnedAt == nil ? L10n.tr("置顶") : L10n.tr("取消置顶")) { model.togglePin(message.id) }
+                Button(message.seen ? L10n.tr("标为未读") : L10n.tr("标为已读")) { model.setSeen(message.id, !message.seen) }
+                if message.folderRole != .sent {
+                    Divider()
+                    Button(model.category == .other || message.folderRole == .junk ? L10n.tr("不是垃圾邮件") : L10n.tr("标为垃圾邮件")) { model.toggleSpam(message.id) }
+                }
+            }
+    }
+
     private func label(_ name: String, _ unread: Int) -> String {
         unread > 0 ? "\(name) \(unread)" : name
     }
 
     private var title: String {
-        let suffix = model.showsCategoryPicker && model.category == .other ? " · 其它" : ""
+        let suffix = model.showsCategoryPicker && model.category == .other ? L10n.tr(" · 其它") : ""
         switch model.sidebarSelection ?? .allInboxes {
-        case .drafts: return "草稿"
-        case .allInboxes: return "全部收件箱" + suffix
-        case .folder(let id, let role): return (role == .sent ? "已发送" : "收件箱") + suffix + " · " + (model.account(id)?.email ?? "")
+        case .drafts: return L10n.tr("草稿")
+        case .allInboxes: return L10n.tr("全部收件箱") + suffix
+        case .folder(let id, let role): return (role == .sent ? L10n.tr("已发送") : L10n.tr("收件箱")) + suffix + " · " + (model.account(id)?.email ?? "")
         }
     }
 
     private var emptyTitle: String {
-        if model.accounts.isEmpty { return "还没有添加邮箱" }
-        return model.showsCategoryPicker && model.category == .other ? "“其它”里没有邮件" : "没有邮件"
+        if model.accounts.isEmpty { return L10n.tr("还没有添加邮箱") }
+        return model.showsCategoryPicker && model.category == .other ? L10n.tr("“其它”里没有邮件") : L10n.tr("没有邮件")
     }
 
     /// In the unified inbox, each row names its account (unless there is only one).

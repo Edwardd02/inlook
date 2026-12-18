@@ -104,9 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, !model.editors.isEmpty else { return .terminateNow }
+        guard let model else { return .terminateNow }
         Task { @MainActor in
             let saved = await model.flushDrafts()
+            if saved { await model.attention.stop() }
             sender.reply(toApplicationShouldTerminate: saved)
         }
         return .terminateLater

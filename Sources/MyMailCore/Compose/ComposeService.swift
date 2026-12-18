@@ -14,10 +14,13 @@ extension MailService {
         guard let sender = list.first(where: { $0.id == preferred }) ?? list.first else {
             throw ComposeError.unavailableAccount
         }
-        let draft = ComposeDraft(accountID: sender.id, kind: kind)
-        if kind == .new { return draft }
-        guard let sourceID else { throw MailError.messageNotFound }
-        return try await prepareReply(draft, sourceID: sourceID)
+        var draft = ComposeDraft(accountID: sender.id, kind: kind)
+        if kind != .new {
+            guard let sourceID else { throw MailError.messageNotFound }
+            draft = try await prepareReply(draft, sourceID: sourceID)
+        }
+        draft.applySignature(try await store.signature(accountID: sender.id))
+        return draft
     }
 
     public func drafts() async throws -> [DraftSummary] { try await store.drafts() }
@@ -83,28 +86,32 @@ extension MailService {
         var result = item
         result.state = .failed
         guard !retiredDrafts.contains(draftID) else { return result }
-        let size: Int64? = await Task.detached(priority: .userInitiated) {
+        let imported: (size: Int64?, error: String?) = await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             let temp = dir.appendingPathComponent(UUID().uuidString + ".tmp")
             defer { try? fm.removeItem(at: temp) }
             do {
                 let source = url.resolvingSymlinksInPath()
-                guard source.isFileURL, try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return nil }
+                guard source.isFileURL else { return (nil, L10n.tr("仅支持本地文件")) }
+                let type = try source.resourceValues(forKeys: [.isRegularFileKey, .isPackageKey])
+                guard type.isRegularFile == true, type.isPackage != true else { return (nil, L10n.tr("不支持文件夹或应用包")) }
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try fm.copyItem(at: source, to: temp)
                 let values = try temp.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-                guard values.isRegularFile == true, let bytes = values.fileSize else { return nil }
+                guard values.isRegularFile == true, let bytes = values.fileSize else { return (nil, L10n.tr("无法取得完整文件")) }
                 try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temp.path)
                 try fm.moveItem(at: temp, to: dir.appendingPathComponent(item.id.uuidString))
-                return Int64(bytes)
-            } catch { return nil }
+                return (Int64(bytes), nil)
+            } catch { return (nil, L10n.tr("无法复制文件，请检查读取权限、云端下载状态及磁盘空间")) }
         }.value
         if retiredDrafts.contains(draftID) {
             try? FileManager.default.removeItem(at: dir)
-        } else if let size {
+        } else if let size = imported.size {
             result.size = size
             result.state = .ready
+            result.failureReason = nil
         }
+        if result.state == .failed { result.failureReason = imported.error ?? L10n.tr("附件准备已取消") }
         return result
     }
 
@@ -117,12 +124,23 @@ extension MailService {
         guard draft.submissionState != .submitting else { throw ComposeError.busy }
         try await persist(draft)
         let recipients = try Recipients(draft)
-        if draft.kind == .forward && draft.incompleteBody { throw ComposeError.invalidField("转发原文") }
+        if draft.kind == .forward && draft.incompleteBody { throw ComposeError.invalidField(L10n.tr("转发原文")) }
         if let missing = draft.attachments.first(where: { $0.state != .ready }) {
             throw ComposeError.missingAttachment(missing.filename)
         }
         guard let sender = await account(draft.accountID), let endpoint = SMTPEndpoint(account: sender),
               let submitter = env.submitter else { throw ComposeError.unavailableAccount }
+        let secret: (value: String, oauth: Bool)
+        do {
+            if sender.auth == .password, let settings = sender.smtp {
+                guard let value = env.credentials.password(for: settings.useAccountPassword ? sender.id : "SMTP." + sender.id) else { throw MailError.credentialsMissing }
+                secret = (value, false)
+            } else { secret = try await session(for: sender.id).submissionSecret() }
+        } catch let error as MailError {
+            return .rejected([error.userMessage, error.advice].compactMap { $0 }.joined(separator: "。"))
+        } catch { throw ComposeError.unavailableAccount }
+
+
         let dir = draftDirectory(draft.id)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".eml")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -134,12 +152,6 @@ extension MailService {
         } catch let error as ComposeError { throw error }
         catch { throw ComposeError.saveFailed }
 
-        let secret: (value: String, oauth: Bool)
-        do {
-            secret = try await session(for: sender.id).submissionSecret()
-        } catch let error as MailError {
-            return .rejected([error.userMessage, error.advice].compactMap { $0 }.joined(separator: "。"))
-        } catch { throw ComposeError.unavailableAccount }
 
         var snapshot = draft
         snapshot.submissionState = .submitting
@@ -147,7 +159,7 @@ extension MailService {
         guard !removingAccounts.contains(sender.id), !retiredDrafts.contains(draft.id) else {
             throw ComposeError.unavailableAccount
         }
-        let request = SMTPRequest(endpoint: endpoint, username: sender.provider == "icloud" ? sender.email : sender.username,
+        let request = SMTPRequest(endpoint: endpoint, username: sender.smtp?.username ?? (sender.provider == "icloud" ? sender.email : sender.username),
                                   secret: secret.value, oauth: secret.oauth, from: sender.email,
                                   recipients: recipients.envelope, file: file)
         switch await submitter.submit(request) {
@@ -161,6 +173,7 @@ extension MailService {
             try? await persist(snapshot)
             return .uncertain
         case .accepted:
+            try? await store.recordSentAddresses(draft, messageID: messageID, at: env.now())
             UserDefaults.standard.set(sender.id, forKey: senderKey)
             do {
                 try await store.discardDraft(id: draft.id)

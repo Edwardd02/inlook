@@ -11,7 +11,7 @@ struct ComposeWindow: View {
             if let id, let editor = model.editors[id] {
                 ComposeView(editor: editor, inline: false)
                     .background(CloseGuard(editor: editor))
-                    .navigationTitle(editor.draft.kind == .forward ? "转发邮件" : "写邮件")
+                    .navigationTitle(editor.draft.kind == .forward ? L10n.tr("转发邮件") : L10n.tr("写邮件"))
             } else {
                 Color.clear.task { dismiss() }
             }

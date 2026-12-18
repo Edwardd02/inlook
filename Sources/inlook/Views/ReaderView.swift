@@ -43,9 +43,9 @@ struct ReaderView: View {
                 Divider()
                 if detail.isPartial {
                     HStack {
-                        Text("暂时无法下载全文，正在显示已缓存的部分。")
+                        Text(L10n.tr("暂时无法下载全文，正在显示已缓存的部分。"))
                         Spacer()
-                        Button("重试") { Task { await load() } }
+                        Button(L10n.tr("重试")) { Task { await load() } }
                     }
                     .padding(10)
                     .background(.bar)
@@ -85,10 +85,10 @@ struct ReaderView: View {
                 } description: {
                     Text(error.advice)
                 } actions: {
-                    Button("重试") { Task { await load() } }
+                    Button(L10n.tr("重试")) { Task { await load() } }
                 }
             } else {
-                ProgressView("正在加载…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(L10n.tr("正在加载…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -124,20 +124,20 @@ struct ReaderView: View {
     private func header(_ d: MessageDetail) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(d.summary.subject.isEmpty ? "（无主题）" : d.summary.subject)
+                Text(d.summary.subject.isEmpty ? L10n.tr("（无主题）") : d.summary.subject)
                 .font(.title2.weight(.semibold))
                 .lineLimit(3)
                     .help(d.summary.subject)
                     .textSelection(.enabled)
                 Spacer()
                 if model.preparingReply == messageID { ProgressView().controlSize(.small) }
-                Button("回复") { model.compose(.reply, sourceID: messageID) }
+                Button(L10n.tr("回复")) { model.compose(.reply, sourceID: messageID) }
                     .disabled(model.preparingReply != nil)
                 Menu {
-                    Button("回复全部") { model.compose(.replyAll, sourceID: messageID) }
-                    Button("转发") { model.compose(.forward, sourceID: messageID) }
+                    Button(L10n.tr("回复全部")) { model.compose(.replyAll, sourceID: messageID) }
+                    Button(L10n.tr("转发")) { model.compose(.forward, sourceID: messageID) }
                 } label: {
-                    Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    Label(L10n.tr("更多操作"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -151,12 +151,12 @@ struct ReaderView: View {
                 Text(d.summary.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
             }
             if d.summary.folderRole == .junk {
-                Label("来自垃圾箱", systemImage: "xmark.bin")
+                Label(L10n.tr("来自垃圾箱"), systemImage: "xmark.bin")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if !d.to.isEmpty { peopleLine("收件人", d.to) }
-            if !d.cc.isEmpty { peopleLine("抄送", d.cc) }
+            if !d.to.isEmpty { peopleLine(L10n.tr("收件人"), d.to) }
+            if !d.cc.isEmpty { peopleLine(L10n.tr("抄送"), d.cc) }
         }
         .textSelection(.enabled)
         .padding(16)
@@ -174,10 +174,10 @@ struct ReaderView: View {
     private var remoteBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.secondary)
-            Text("远程图片已按你的设置阻止")
+            Text(L10n.tr("远程图片已按你的设置阻止"))
                 .foregroundStyle(.secondary)
             Spacer()
-            Button("显示图片") { allowRemote = true }
+            Button(L10n.tr("显示图片")) { allowRemote = true }
                 .controlSize(.small)
         }
         .font(.callout)
