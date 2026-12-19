@@ -191,7 +191,7 @@
 "通知对应的邮件已不在主要收件箱中。" = "This message is no longer in the Primary inbox.";
 "通知对应的邮件已不存在，已打开收件箱。" = "This message no longer exists. The inbox has been opened.";
 "详细信息：{0}" = "Details: {0}";
-"系统通知默认关闭" = "System notifications are off by default";
+"尚未获得系统通知权限；可在系统设置中允许。" = "Notification permission has not been granted yet; you can allow it in System Settings.";
 "无法请求通知权限，请在系统设置中检查。" = "Cannot request notification access. Check System Settings.";
 "系统已关闭通知；可在系统设置中允许。收信和 Dock 未读数不受影响。" = "Notifications are disabled in System Settings. Receiving mail and the Dock badge still work.";
 "只显示账号和新邮件数量，不显示邮件内容。" = "Only the account and new message count are shown. Message content is hidden.";

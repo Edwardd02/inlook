@@ -7,8 +7,9 @@ import MyMailCore
 @MainActor @Observable
 final class AttentionController: NSObject, UNUserNotificationCenterDelegate {
     var dockEnabled = UserDefaults.standard.object(forKey: "dockUnread") as? Bool ?? true
-    var notificationsEnabled = UserDefaults.standard.bool(forKey: "newMailNotifications")
-    var permissionDescription = L10n.tr("系统通知默认关闭")
+    /// On unless the user turned it off; the system permission is requested at first launch.
+    var notificationsEnabled = UserDefaults.standard.object(forKey: "newMailNotifications") as? Bool ?? true
+    var permissionDescription = L10n.tr("只显示账号和新邮件数量，不显示邮件内容。")
     var error: String?
     var requestingPermission = false
     private var allowed = false
@@ -27,6 +28,8 @@ final class AttentionController: NSObject, UNUserNotificationCenterDelegate {
         self.service = service
         UNUserNotificationCenter.current().delegate = self
         await refreshPermission()
+        // Not awaited: the system dialog must not hold up syncing.
+        Task { [weak self] in await self?.requestInitialPermission() }
         delivery = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
@@ -76,13 +79,24 @@ final class AttentionController: NSObject, UNUserNotificationCenterDelegate {
         await refreshPermission()
         if !enabled { center.removeAllPendingNotificationRequests(); center.removeAllDeliveredNotifications() }
     }
+    /// Asks once while the switch is on and the system has never been asked; a denial is never re-asked.
+    private func requestInitialPermission() async {
+        guard notificationsEnabled, !requestingPermission else { return }
+        let center = UNUserNotificationCenter.current()
+        guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+        requestingPermission = true
+        defer { requestingPermission = false }
+        do { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
+        catch { self.error = L10n.tr("无法请求通知权限，请在系统设置中检查。") }
+        await refreshPermission()
+    }
     func refreshPermission() async {
         let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         allowed = status == .authorized || status == .provisional
         switch status {
         case .denied: permissionDescription = L10n.tr("系统已关闭通知；可在系统设置中允许。收信和 Dock 未读数不受影响。")
         case .authorized, .provisional: permissionDescription = notificationsEnabled ? L10n.tr("只显示账号和新邮件数量，不显示邮件内容。") : L10n.tr("系统权限已允许，应用内提醒已关闭。")
-        default: permissionDescription = L10n.tr("开启后才请求系统权限；通知只显示账号和新邮件数量。")
+        default: permissionDescription = notificationsEnabled ? L10n.tr("尚未获得系统通知权限；可在系统设置中允许。") : L10n.tr("开启后才请求系统权限；通知只显示账号和新邮件数量。")
         }
         do { try await service?.setNotificationDelivery(notificationsEnabled && allowed) }
         catch { self.error = L10n.tr("无法保存提醒设置，请检查本机存储后重试。") }
