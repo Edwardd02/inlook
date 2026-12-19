@@ -190,3 +190,13 @@ T042 MboxSource  ·  T043 EMLSource
 2. 若用户拿不到 .olm，可把 US3（.eml/.mbox）提前到 US1 之后、US2 之前，用拖出的 .eml 验收同一管线。
 3. US4 补齐长期使用的可靠性与管理（中断继续的界面、失败清单、改名、删除、用量）。
 4. 每个故事结束时运行全量测试并在演示副本上检查该故事的独立验收。
+
+## Phase 8: Convergence
+
+- [ ] T057 在 `Sources/inlook/Views/AttachmentBar.swift` 让阅读区的附件可拖到访达或其他应用（经 `MailService.attachmentFile` 取文件，存档邮件从原件取出、离线可用） per FR-910 (partial)
+- [ ] T058 在 `Sources/inlook/Views/ArchiveImportSheet.swift` 与 `Sources/MyMailCore/Service/ArchiveService.swift` 支持导入到已有存档时选择已有目标文件夹，并写入 `data-model.md` ArchiveImport.target_folder_id per FR-902 (partial)
+- [ ] T059 改正 `README.md`“导入历史邮件存档”与 `specs/009-mail-archive-import/quickstart.md`“真实数据验收”中新版 Outlook 的导出说明：新版不能全选拖出 .eml，只能用“文件 → 另存为...”逐封存（已在新版 Outlook 实测） per FR-901 (contradicts)
+- [ ] T060 在 `Sources/inlook/Views/MessageRow.swift` 为日期不确定的存档邮件显示“日期不确定”标记（需要摘要带出 `data-model.md` ArchiveMessage.date_uncertain） per T038 / contracts/ui.md (partial)
+- [ ] T061 在 `Sources/inlook/Views/ArchiveSidebarSection.swift` 把存档“重命名…”改为侧边栏内联编辑，或在 `contracts/ui.md` 记录保留弹窗的取舍 per T050 (partial)
+- [ ] T062 在 `Tests/MyMailCoreTests/Performance/ArchivePerformanceTests.swift` 补齐 2 万封含附件 .olm 的导入速度测试，以及 7 万日常 + 3 万存档时搜索 p95 < 300 毫秒、首屏 < 2 秒的测试 per SC-901、SC-905 (partial)
+- [ ] T063 让 `specs/009-mail-archive-import/data-model.md` 的 `MessageSummary.archiveName` 与实现一致：要么在摘要中加入该字段，要么在 data-model 中改写为“界面按账号取存档名称” per data-model.md 范围 (unrequested)
