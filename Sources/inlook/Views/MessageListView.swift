@@ -136,7 +136,7 @@ struct MessageListView: View {
             .contextMenu {
                 Button(message.pinnedAt == nil ? L10n.tr("置顶") : L10n.tr("取消置顶")) { model.togglePin(message.id) }
                 Button(message.seen ? L10n.tr("标为未读") : L10n.tr("标为已读")) { model.setSeen(message.id, !message.seen) }
-                if message.folderRole != .sent {
+                if message.folderRole != .sent && message.folderRole != .archive {
                     Divider()
                     Button(model.category == .other || message.folderRole == .junk ? L10n.tr("不是垃圾邮件") : L10n.tr("标为垃圾邮件")) { model.toggleSpam(message.id) }
                 }
@@ -154,16 +154,25 @@ struct MessageListView: View {
         case .aiActivity: return L10n.tr("AI 操作")
         case .allInboxes: return L10n.tr("全部收件箱") + suffix
         case .folder(let id, let role): return (role == .sent ? L10n.tr("已发送") : L10n.tr("收件箱")) + suffix + " · " + (model.account(id)?.email ?? "")
+        case .archive(let id): return L10n.tr("存档") + " · " + (model.account(id)?.displayName ?? "")
+        case .archiveFolder(let id, let folder):
+            let name = model.archives.folders[id]?.first { $0.id == folder }?.name ?? ""
+            return name + " · " + (model.account(id)?.displayName ?? "")
         }
     }
 
     private var emptyTitle: String {
+        if model.sidebarSelection?.archiveID != nil { return L10n.tr("这个文件夹里没有邮件") }
         if model.accounts.isEmpty { return L10n.tr("还没有添加邮箱") }
         return model.showsCategoryPicker && model.category == .other ? L10n.tr("“其它”里没有邮件") : L10n.tr("没有邮件")
     }
 
     /// In the unified inbox, each row names its account (unless there is only one).
     private func accountLabel(for message: MessageSummary) -> String? {
+        // Archive results in the unified search say which archive they come from (spec 009 R909).
+        if message.folderRole == .archive, model.sidebarSelection == .allInboxes {
+            return L10n.tr("存档 · \(model.account(message.accountID)?.displayName ?? "")")
+        }
         guard model.sidebarSelection == .allInboxes, model.accounts.count > 1 else { return nil }
         return model.account(message.accountID)?.email
     }

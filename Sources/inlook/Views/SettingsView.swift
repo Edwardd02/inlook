@@ -154,6 +154,24 @@ private struct StorageSettings: View {
                         .disabled(model.storage.cacheBytes == 0)
                 }
             }
+            // Archives are kept, not cached: clearing the cache never touches them (spec 009 contracts/ui.md §7).
+            if !model.storage.archives.isEmpty {
+                Section {
+                    ForEach(model.storage.archives) { archive in
+                        LabeledContent {
+                            Text(bytes(archive.bytes))
+                        } label: {
+                            Text(archive.name)
+                            Text(L10n.tr("\(archive.messageCount.formatted()) 封邮件")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text(L10n.tr("存档"))
+                } footer: {
+                    Text(L10n.tr("存档是你导入的历史邮件，只保存在这台 Mac 上，不是缓存，清理缓存不会删除它们。要释放空间，请在侧边栏右键存档选择“删除存档…”。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear { model.updateStorage() }

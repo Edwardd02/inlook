@@ -9,6 +9,12 @@ public enum AuthMethod: String, Codable, Sendable, Hashable {
     case microsoft
 }
 
+/// IMAP mailbox or a local, read-only archive of imported mail (spec 009 data-model.md Account.kind).
+public enum AccountKind: String, Codable, Sendable, Hashable {
+    case imap
+    case archive
+}
+
 /// A mailbox the user added (data-model.md Account). The password is never part of it.
 public struct Account: Codable, Sendable, Identifiable, Hashable {
     public var id: String
@@ -21,9 +27,13 @@ public struct Account: Codable, Sendable, Identifiable, Hashable {
     public var createdAt: Date
     public var smtp: SMTPSettings? = nil
     public var auth: AuthMethod
+    public var kind: AccountKind = .imap
+
+    /// A local archive: never connects to a server and cannot send.
+    public var isArchive: Bool { kind == .archive }
 
     public init(id: String, email: String, displayName: String, provider: String, host: String, port: Int,
-                username: String, createdAt: Date, auth: AuthMethod = .password) {
+                username: String, createdAt: Date, auth: AuthMethod = .password, kind: AccountKind = .imap) {
         self.id = id
         self.email = email
         self.displayName = displayName
@@ -33,9 +43,16 @@ public struct Account: Codable, Sendable, Identifiable, Hashable {
         self.username = username
         self.createdAt = createdAt
         self.auth = auth
+        self.kind = kind
     }
 
-    private enum CodingKeys: String, CodingKey { case id, email, displayName, provider, host, port, username, createdAt, auth, smtp }
+    /// A new archive account (data-model.md Account: provider 'archive', no host, port 0, nothing in the Keychain).
+    public static func archive(id: String = UUID().uuidString, name: String, email: String, createdAt: Date) -> Account {
+        Account(id: id, email: email, displayName: name, provider: "archive", host: "", port: 0, username: "",
+                createdAt: createdAt, kind: .archive)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, email, displayName, provider, host, port, username, createdAt, auth, smtp, kind }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -46,6 +63,7 @@ public struct Account: Codable, Sendable, Identifiable, Hashable {
                   createdAt: try c.decode(Date.self, forKey: .createdAt),
                   auth: try c.decodeIfPresent(AuthMethod.self, forKey: .auth) ?? .password)
         smtp = try c.decodeIfPresent(SMTPSettings.self, forKey: .smtp)
+        kind = try c.decodeIfPresent(AccountKind.self, forKey: .kind) ?? .imap
     }
 }
 

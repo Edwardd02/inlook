@@ -4,6 +4,11 @@ import Foundation
 
 public enum FolderRole: String, Sendable, Codable, Hashable, CaseIterable {
     case inbox, sent, junk
+    /// A folder of an imported archive (spec 009); never synced, never part of 主要/其它.
+    case archive
+
+    /// The roles of a mail server's folders that inlook syncs.
+    public static let synced: [FolderRole] = [.inbox, .sent, .junk]
 }
 
 public enum Scope: Hashable, Sendable {
@@ -13,6 +18,10 @@ public enum Scope: Hashable, Sendable {
     case folder(String, FolderRole)
     /// “其它”: junk folders plus inbox mail from spam senders; nil = all accounts (data-model.md 视图分类).
     case other(String?)
+    /// Every folder of one archive (spec 009 data-model.md 范围).
+    case archive(String)
+    /// One archive folder, without its subfolders.
+    case archiveFolder(String, Int64)
 }
 
 /// A sender the user marked as spam (data-model.md SpamSender).
@@ -77,6 +86,9 @@ public struct MessageDetail: Sendable {
     public var attachments: [AttachmentInfo]
     public var hasRemoteContent: Bool
     public var isPartial: Bool
+    /// Archive mail only (spec 009): the archive's name, and whether the date shown is a guess.
+    public var archiveName: String? = nil
+    public var dateUncertain = false
 }
 
 public struct UnreadCounts: Sendable, Equatable {
@@ -97,11 +109,25 @@ public struct UnreadCounts: Sendable, Equatable {
 public struct StorageUsage: Sendable, Equatable {
     public var databaseBytes: Int64
     public var cacheBytes: Int64
-    public var total: Int64 { databaseBytes + cacheBytes }
-    public init(databaseBytes: Int64, cacheBytes: Int64) {
+    /// Each archive's originals plus its share of the database (spec 009 data-model.md 存储用量).
+    public var archives: [ArchiveUsage] = []
+    /// Database and cache plus the archives' original files (their database share is already in `databaseBytes`).
+    public var total: Int64 { databaseBytes + cacheBytes + archives.reduce(0) { $0 + $1.originalBytes } }
+    public init(databaseBytes: Int64, cacheBytes: Int64, archives: [ArchiveUsage] = []) {
         self.databaseBytes = databaseBytes
         self.cacheBytes = cacheBytes
+        self.archives = archives
     }
+}
+
+public struct ArchiveUsage: Sendable, Equatable, Identifiable {
+    public var accountID: String
+    public var name: String
+    public var messageCount: Int
+    public var originalBytes: Int64
+    public var databaseBytes: Int64
+    public var bytes: Int64 { originalBytes + databaseBytes }
+    public var id: String { accountID }
 }
 
 public struct BackfillProgress: Sendable, Equatable {
@@ -143,6 +169,8 @@ public enum MailEvent: Sendable {
     case aiActivityChanged
     /// Drafts were added or changed outside the editor (an AI draft, spec 008).
     case draftsChanged
+    /// An archive import job advanced, finished or stopped (spec 009).
+    case archiveImportChanged(ArchiveImportStatus)
 }
 
 /// Everything the service needs from the outside world; tests substitute fakes.
@@ -217,6 +245,9 @@ public actor MailService {
     nonisolated let store: MailStore
     nonisolated let env: MailEnvironment
     nonisolated let engine: SyncEngine
+    /// Imported archives (spec 009): their originals and the background importer.
+    nonisolated let archiveBlobs: ArchiveBlobStore
+    nonisolated let archiveImporter: ArchiveImporter
     public nonisolated let directory: URL
     public nonisolated let cacheDirectory: URL
     public nonisolated let events: AsyncStream<MailEvent>
@@ -242,6 +273,13 @@ public actor MailService {
         events = stream
         self.continuation = continuation
         engine = SyncEngine(store: store, env: environment, directory: directory) { continuation.yield($0) }
+        let blobs = ArchiveBlobStore(root: directory.appendingPathComponent("archives", isDirectory: true))
+        archiveBlobs = blobs
+        let now = environment.now
+        let available = environment.availableDiskBytes
+        archiveImporter = ArchiveImporter(store: store, blobs: blobs, now: now,
+                                          availableBytes: { available(directory) },
+                                          emit: { continuation.yield($0) })
     }
 
     deinit {
@@ -446,6 +484,7 @@ public actor MailService {
             case .allInboxes: inScope = f.role == .inbox
             case .folder(let id, let role): inScope = f.accountID == id && f.role == role
             case .other(let id): inScope = f.role == .inbox && (id == nil || f.accountID == id)
+            case .archive, .archiveFolder: inScope = false
             }
             return inScope && f.phase != .complete
         }
@@ -496,6 +535,7 @@ public actor MailService {
     /// When the server cannot be reached the move is queued; the sender rule applies at once either way.
     public func markSpam(_ id: Int64) async throws {
         guard let m = try await store.message(id: id) else { throw MailError.messageNotFound }
+        if m.summary.folderRole == .archive { throw MailError.archiveReadOnly }
         try await store.addSpamSender(m.summary.fromAddress, at: env.now())
         emit(.messagesChanged(m.summary.accountID))
         guard m.summary.folderRole == .inbox,
@@ -506,6 +546,7 @@ public actor MailService {
     /// Forgets the sender and, for mail in the junk folder, moves it back to the inbox (FR-109).
     public func markNotSpam(_ id: Int64) async throws {
         guard let m = try await store.message(id: id) else { throw MailError.messageNotFound }
+        if m.summary.folderRole == .archive { throw MailError.archiveReadOnly }
         try await store.removeSpamSender(m.summary.fromAddress)
         // A junk move still waiting for the server must not happen after all.
         if m.summary.folderRole == .inbox { try? await store.clearMove(messageID: m.summary.id) }
@@ -528,6 +569,7 @@ public actor MailService {
     /// Used by the AI junk service (spec 008), which refreshes once per batch.
     @discardableResult
     func moveMessage(_ m: StoredMessage, to role: FolderRole) async -> MoveOutcome {
+        if m.summary.folderRole == .archive { return .noFolder } // archives have nowhere to move to (FR-911)
         guard let target = try? await store.folders(accountID: m.summary.accountID).first(where: { $0.role == role }) else { return .noFolder }
         return await moveOnServer(m, to: target, refreshAfter: false)
     }
@@ -603,12 +645,19 @@ public actor MailService {
             }
             html = h
         }
+        let origin = m.summary.folderRole == .archive ? try await store.archiveOrigin(messageID: id) : nil
+        // Archive attachment sizes are already decoded sizes.
         let visible = attachments.filter { !$0.isInline }.map {
             AttachmentInfo(id: $0.id, filename: $0.filename, mimeType: $0.mimeType,
-                           approximateSize: $0.encoding == "base64" ? ($0.size / 4) * 3 : $0.size)
+                           approximateSize: $0.encoding == "base64" && origin == nil ? ($0.size / 4) * 3 : $0.size)
         }
-        return MessageDetail(summary: m.summary, to: m.to, cc: m.cc, html: html, text: body.text,
-                             attachments: visible, hasRemoteContent: Self.hasRemoteContent(html), isPartial: m.bodyState == .truncated)
+        var detail = MessageDetail(summary: m.summary, to: m.to, cc: m.cc, html: html, text: body.text,
+                                   attachments: visible, hasRemoteContent: Self.hasRemoteContent(html), isPartial: m.bodyState == .truncated)
+        if let origin {
+            detail.archiveName = await account(origin.accountID)?.displayName
+            detail.dateUncertain = origin.dateUncertain
+        }
+        return detail
     }
 
     func completeBody(_ m: StoredMessage) async throws {
@@ -647,15 +696,23 @@ public actor MailService {
             try? FileManager.default.setAttributes([.modificationDate: env.now()], ofItemAtPath: url.path)
             return url
         }
-        let session = try await session(for: m.summary.accountID)
-        let uid = m.uid
-        let part = a.partID
-        let encoded = try await session.withInteractive(selecting: m.folderPath, validity: m.uidValidity) { conn in
-            try await conn.fetch("\(uid)", "(UID BODY.PEEK[\(part)])", byUID: true, timeout: .seconds(600))
-                .first { $0.uid == uid }?.section(part)
+        let data: [UInt8]
+        if let origin = try await store.archiveOrigin(messageID: m.summary.id) {
+            // Archive mail: the part comes from the stored original; nothing goes over the network (spec 009 FR-910).
+            let raw = try archiveBlobs.read(account: origin.accountID, blob: origin.blob)
+            guard let part = MIMEParser.parse(raw).attachments.first(where: { $0.partID == a.partID }) else { throw MailError.messageNotFound }
+            data = part.data
+        } else {
+            let session = try await session(for: m.summary.accountID)
+            let uid = m.uid
+            let part = a.partID
+            let encoded = try await session.withInteractive(selecting: m.folderPath, validity: m.uidValidity) { conn in
+                try await conn.fetch("\(uid)", "(UID BODY.PEEK[\(part)])", byUID: true, timeout: .seconds(600))
+                    .first { $0.uid == uid }?.section(part)
+            }
+            guard let encoded else { throw MailError.messageNotFound }
+            data = TransferDecoding.decode(encoded, encoding: a.encoding)
         }
-        guard let encoded else { throw MailError.messageNotFound }
-        let data = TransferDecoding.decode(encoded, encoding: a.encoding)
         guard try await store.attachment(id: id) == a else { throw MailError.messageNotFound }
         try DiskGuard(directory: cacheDirectory, availableBytes: env.availableDiskBytes).check(needing: Int64(data.count))
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -682,6 +739,7 @@ public actor MailService {
         do {
             try await store.queueSeen(messageID: id, seen: seen)
             emit(.messagesChanged(m.summary.accountID))
+            if m.summary.folderRole == .archive { return } // read state stays on this Mac (FR-911)
             let session = try await session(for: m.summary.accountID)
             try await session.sendPendingSeen(m, store: store)
         } catch {
@@ -695,6 +753,7 @@ public actor MailService {
     /// Deletes the account's local mail, index, cached files and password. The server is not touched (FR-006);
     /// for a Google account the sign-in is also revoked at Google, in the background and best effort (FR-221).
     public func removeAccount(_ id: String) async {
+        if let a = await account(id), a.isArchive { await deleteArchive(id); return }
         guard removingAccounts.insert(id).inserted else { return }
         defer { removingAccounts.remove(id) }
         let grant = env.googleGrants.grant(for: id)
@@ -739,7 +798,8 @@ public actor MailService {
     private var attachmentCache: URL { cacheDirectory.appendingPathComponent("attachments", isDirectory: true) }
 
     public func storageUsage() async -> StorageUsage {
-        StorageUsage(databaseBytes: store.databaseBytes(), cacheBytes: Self.directorySize(cacheDirectory))
+        StorageUsage(databaseBytes: store.databaseBytes(), cacheBytes: Self.directorySize(cacheDirectory),
+                     archives: await archiveUsage())
     }
 
     public func clearCache() async {
@@ -762,7 +822,7 @@ public actor MailService {
         }
     }
 
-    private func purgeOrphanedCache() async {
+    func purgeOrphanedCache() async {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: attachmentCache, includingPropertiesForKeys: nil)) ?? []
         for dir in dirs {
             guard let id = Int64(dir.lastPathComponent) else { continue }

@@ -60,6 +60,11 @@ struct InlookApp: App {
                 .keyboardShortcut("n")
                 Button(L10n.tr("添加账号…")) { model.showingAddAccount = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button(L10n.tr("导入邮件存档…")) {
+                    openWindow(id: "proportionalMailReader")
+                    ArchiveImportPanel.choose { model.archives.prepare($0) }
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
             }
             CommandMenu(L10n.tr("邮件")) {
                 Button(L10n.tr("搜索邮件")) { model.searchFocusRequest += 1 }
@@ -80,7 +85,7 @@ struct InlookApp: App {
                     if let id = model.selectedMessageID { model.toggleSpam(id) }
                 }
                 .keyboardShortcut("j", modifiers: [.command, .shift])
-                .disabled(model.selectedMessage == nil || model.selectedMessage?.folderRole == .sent)
+                .disabled(model.selectedMessage == nil || model.selectedMessage?.folderRole == .sent || model.selectedMessage?.folderRole == .archive)
             }
         }
 
@@ -167,6 +172,29 @@ struct ContentView: View {
         .sheet(isPresented: $model.showingAddAccount) {
             AddAccountView()
         }
+        // Archive import (spec 009 contracts/ui.md §2–3).
+        .sheet(item: Binding(get: { model.archives.pendingScan.map(PendingScan.init) },
+                             set: { if $0 == nil { model.archives.cancelPending() } })) { pending in
+            ArchiveImportSheet(scan: pending.scan)
+        }
+        .sheet(item: Binding(get: { model.archives.shownImport.map(ShownImport.init) },
+                             set: { if $0 == nil { model.archives.shownImport = nil } })) { shown in
+            ArchiveProgressView(importID: shown.id)
+        }
+        .alert(L10n.tr("无法导入"), isPresented: Binding(get: { model.archives.scanError != nil },
+                                          set: { if !$0 { model.archives.scanError = nil } })) {
+            Button(L10n.tr("知道了")) { model.archives.scanError = nil }
+        } message: { Text(model.archives.scanError ?? "") }
+        .alert(L10n.tr("存档"), isPresented: Binding(get: { model.archives.error != nil && model.archives.shownImport == nil },
+                                         set: { if !$0 { model.archives.error = nil } })) {
+            Button(L10n.tr("知道了")) { model.archives.error = nil }
+        } message: { Text(model.archives.error ?? "") }
+        .overlay(alignment: .bottom) {
+            if model.archives.scanning {
+                Label(L10n.tr("正在读取存档…"), systemImage: "archivebox")
+                    .padding(10).background(.regularMaterial, in: Capsule()).padding()
+            }
+        }
         .alert(L10n.tr("全部标为已读？"), isPresented: Binding(get: { model.markAllReadCount != nil },
                                                set: { if !$0 { model.markAllReadCount = nil } })) {
             Button(L10n.tr("标为已读")) { model.confirmMarkAllRead() }
@@ -183,4 +211,13 @@ struct ContentView: View {
         }
         .task { await model.start() }
     }
+}
+
+private struct PendingScan: Identifiable {
+    let scan: ArchiveScan
+    var id: String { scan.urls.map(\.path).joined(separator: "|") }
+}
+
+private struct ShownImport: Identifiable {
+    let id: Int64
 }

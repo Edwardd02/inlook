@@ -20,6 +20,8 @@ public struct FolderState: Sendable, Equatable {
     public var serverCount: Int
     public var phase: FolderPhase
     public var lastFullReconcile: Date?
+    /// Archive folders only: the folder above this one (spec 009 data-model.md Folder.parent_id).
+    public var parentID: Int64? = nil
 }
 
 /// A message as it arrives from the server's header fetch.
@@ -89,6 +91,8 @@ public actor MailStore {
         try Schema.create(in: db)
         // An interrupted submission may already have reached the server.
         try db.run("UPDATE compose_draft SET submission_state = 'uncertain' WHERE submission_state = 'submitting'")
+        // An import still marked running was cut off by a quit, crash or power loss (spec 009 FR-908).
+        try db.run("UPDATE archive_import SET state = 'interrupted' WHERE state = 'running'")
     }
 
     // MARK: Accounts
@@ -96,11 +100,11 @@ public actor MailStore {
     public func insertAccount(_ a: Account) throws {
         do {
             try db.run("""
-                INSERT INTO account(id, email, display_name, provider, host, port, username, created_at, auth)
-                VALUES(?,?,?,?,?,?,?,?,?)
+                INSERT INTO account(id, email, display_name, provider, host, port, username, created_at, auth, kind)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
                 """, [.text(a.id), .text(a.email), .text(a.displayName), .text(a.provider), .text(a.host),
                       .int(Int64(a.port)), .text(a.username), .double(a.createdAt.timeIntervalSince1970),
-                      .text(a.auth.rawValue)])
+                      .text(a.auth.rawValue), .text(a.kind.rawValue)])
         } catch let e as DatabaseError where e.isConstraint {
             throw MailError.invalidAccount(L10n.tr("这个邮箱已经添加过了"))
         }
@@ -108,11 +112,12 @@ public actor MailStore {
 
     public func accounts() throws -> [Account] {
         var out: [Account] = []
-        try db.query("SELECT id, email, display_name, provider, host, port, username, created_at, auth FROM account ORDER BY created_at") { r in
+        try db.query("SELECT id, email, display_name, provider, host, port, username, created_at, auth, kind FROM account ORDER BY created_at") { r in
             out.append(Account(id: r.text(0), email: r.text(1), displayName: r.text(2), provider: r.text(3),
                                host: r.text(4), port: Int(r.int(5)), username: r.text(6),
                                createdAt: Date(timeIntervalSince1970: r.double(7)),
-                               auth: AuthMethod(rawValue: r.text(8)) ?? .password))
+                               auth: AuthMethod(rawValue: r.text(8)) ?? .password,
+                               kind: AccountKind(rawValue: r.text(9)) ?? .imap))
         }
         for i in out.indices { out[i].smtp = try smtpSettings(accountID: out[i].id) }
         return out
@@ -130,26 +135,27 @@ public actor MailStore {
 
     // MARK: Folders
 
-    private static let folderColumns = """
+    static let folderColumns = """
         id, account_id, role, path, display_name, uid_validity, uid_next, highest_modseq, max_uid,
-        oldest_synced_uid, server_count, phase, last_full_reconcile
+        oldest_synced_uid, server_count, phase, last_full_reconcile, parent_id
         """
 
-    private func folderRow(_ r: SQLRow) -> FolderState {
+    func folderRow(_ r: SQLRow) -> FolderState {
         FolderState(id: r.int(0), accountID: r.text(1), role: FolderRole(rawValue: r.text(2)) ?? .inbox,
                     path: r.text(3), displayName: r.text(4), uidValidity: UInt32(truncatingIfNeeded: r.int(5)),
                     uidNext: UInt32(truncatingIfNeeded: r.int(6)), highestModSeq: r.optionalInt(7).map { UInt64($0) },
                     maxUID: UInt32(truncatingIfNeeded: r.int(8)),
                     oldestSyncedUID: r.optionalInt(9).map { UInt32(truncatingIfNeeded: $0) },
                     serverCount: Int(r.int(10)), phase: FolderPhase(rawValue: r.text(11)) ?? .new,
-                    lastFullReconcile: r.isNull(12) ? nil : Date(timeIntervalSince1970: r.double(12)))
+                    lastFullReconcile: r.isNull(12) ? nil : Date(timeIntervalSince1970: r.double(12)),
+                    parentID: r.optionalInt(13))
     }
 
     @discardableResult
     public func upsertFolder(accountID: String, role: FolderRole, path: String, displayName: String) throws -> FolderState {
         try db.run("""
             INSERT INTO folder(account_id, role, path, display_name) VALUES(?,?,?,?)
-            ON CONFLICT(account_id, role) DO UPDATE SET path = excluded.path, display_name = excluded.display_name
+            ON CONFLICT(account_id, role) WHERE role != 'archive' DO UPDATE SET path = excluded.path, display_name = excluded.display_name
             """, [.text(accountID), .text(role.rawValue), .text(path), .text(displayName)])
         var out: FolderState?
         try db.query("SELECT \(Self.folderColumns) FROM folder WHERE account_id = ? AND role = ?",
@@ -281,7 +287,7 @@ public actor MailStore {
         return ms * 1024 + Int64(uid & 1023)
     }
 
-    private func insertAttachments(messageID: Int64, _ parts: [BodyPartInfo]) throws {
+    func insertAttachments(messageID: Int64, _ parts: [BodyPartInfo]) throws {
         // SQLite recycles ids after deletion. Allocate a fresh range in MIME order for the cache.
         let base = Int64.random(in: 1...(Int64.max - Int64(parts.count)))
         for (index, p) in parts.enumerated() {
@@ -296,7 +302,7 @@ public actor MailStore {
     }
 
     /// Rewrites both index rows for a message from what is stored (subject, people, attachment names) plus `body`.
-    private func writeIndex(messageID: Int64, body: String) throws {
+    func writeIndex(messageID: Int64, body: String) throws {
         var subject = "", people = ""
         try db.query("SELECT subject, from_name || ' ' || from_addr || ' ' || to_list || ' ' || cc_list FROM message WHERE id = ?",
                      [.int(messageID)]) { r in
@@ -357,7 +363,7 @@ public actor MailStore {
         }
     }
 
-    private func writeText(_ u: TextUpdate, attachments: [BodyPartInfo]? = nil) throws {
+    func writeText(_ u: TextUpdate, attachments: [BodyPartInfo]? = nil) throws {
         if let attachments {
             try db.run("DELETE FROM attachment WHERE message_id = ?", [.int(u.messageID)])
             try insertAttachments(messageID: u.messageID, attachments)
@@ -452,8 +458,9 @@ public actor MailStore {
     func queueSeen(messageID: Int64, seen: Bool) throws {
         try db.transaction {
             try setSeen(messageID: messageID, seen)
-            try db.run("INSERT OR REPLACE INTO pending_seen(message_id, seen) VALUES(?,?)",
-                       [.int(messageID), .int(seen ? 1 : 0)])
+            // Archive mail is read or unread on this Mac only; there is no server to tell (spec 009 FR-911).
+            try db.run("INSERT OR REPLACE INTO pending_seen(message_id, seen) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM archive_message WHERE message_id = ?)",
+                       [.int(messageID), .int(seen ? 1 : 0), .int(messageID)])
         }
     }
 
@@ -479,11 +486,11 @@ public actor MailStore {
 
     // MARK: Reading
 
-    private static let summaryColumns = """
+    static let summaryColumns = """
         m.id, f.account_id, f.role, m.date, m.from_name, m.from_addr, m.to_list, m.subject, m.snippet, m.seen, m.has_attachments
         """
 
-    private func summaryRow(_ r: SQLRow) -> MessageSummary {
+    func summaryRow(_ r: SQLRow) -> MessageSummary {
         MessageSummary(id: r.int(0), accountID: r.text(1), folderRole: FolderRole(rawValue: r.text(2)) ?? .inbox,
                        date: Date(timeIntervalSince1970: r.double(3)), fromName: r.text(4), fromAddress: r.text(5),
                        toDisplay: r.text(6), subject: r.text(7), snippet: r.text(8),
@@ -577,12 +584,23 @@ public actor MailStore {
             let base = "(f.role = 'junk' OR (f.role = 'inbox' AND \(fromSpamSender)))"
             if let accountID { return ("f.account_id = ? AND \(base)", [.text(accountID)]) }
             return (base, [])
+        case .archive(let accountID):
+            return ("f.account_id = ? AND f.role = 'archive'", [.text(accountID)])
+        case .archiveFolder(let accountID, let folderID):
+            return ("f.account_id = ? AND f.role = 'archive' AND f.id = ?", [.text(accountID), .int(folderID)])
         }
+    }
+
+    /// Searching 全部收件箱 also searches every archive (spec 009 research R909); browsing it does not.
+    static func scopeCondition(_ scope: Scope, query: String) -> (sql: String, args: [SQLValue]) {
+        let c = scopeCondition(scope)
+        guard case .allInboxes = scope, !SearchIndex.terms(query).isEmpty else { return c }
+        return ("((\(c.sql)) OR f.role = 'archive')", c.args)
     }
 
     /// One page of messages in a scope, newest first, filtered by the search query (FR-026～FR-030, FR-105).
     public func page(scope: Scope, query: String, offset: Int, limit: Int, excludingPinned: Bool = false) throws -> MessagePage {
-        let c = Self.scopeCondition(scope)
+        let c = Self.scopeCondition(scope, query: query)
         let pinnedQuery = SearchIndex.pageQuery(columns: Self.summaryColumns + ", (SELECT created_at FROM mail_pin WHERE message_id=m.id)",
             scope: c.sql + " AND m.id IN (SELECT message_id FROM mail_pin)", scopeArgs: c.args,
             query: query, offset: 0, limit: Int(Int32.max))
@@ -609,7 +627,7 @@ public actor MailStore {
 
     /// Ids of every unread message in the scope and search (FR-101), for “全部标为已读”.
     public func unreadIDs(scope: Scope, query: String) throws -> [Int64] {
-        let c = Self.scopeCondition(scope)
+        let c = Self.scopeCondition(scope, query: query)
         let q = SearchIndex.pageQuery(columns: "m.id", scope: c.sql + " AND m.seen = 0", scopeArgs: c.args,
                                       query: query, offset: 0, limit: Int(Int32.max))
         var ids: [Int64] = []
@@ -641,7 +659,8 @@ public actor MailStore {
         try db.transaction {
             for id in ids {
                 try db.run("UPDATE message SET seen = ? WHERE id = ?", [.int(seen ? 1 : 0), .int(id)])
-                try db.run("INSERT OR REPLACE INTO pending_seen(message_id, seen) VALUES(?,?)", [.int(id), .int(seen ? 1 : 0)])
+                try db.run("INSERT OR REPLACE INTO pending_seen(message_id, seen) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM archive_message WHERE message_id = ?)",
+                           [.int(id), .int(seen ? 1 : 0), .int(id)])
             }
         }
     }

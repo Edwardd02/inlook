@@ -40,12 +40,23 @@ struct SidebarView: View {
                         .contextMenu { actions(account) }
                 }
             }
+            ArchiveSidebarSection()
         }
         .listStyle(.sidebar)
+        .dropDestination(for: URL.self) { urls, _ in
+            model.archives.prepare(urls)
+            return true
+        }
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
-                Button { model.showingAddAccount = true } label: {
-                    Label(L10n.tr("添加账号"), systemImage: "plus")
+                HStack(spacing: 14) {
+                    Button { model.showingAddAccount = true } label: {
+                        Label(L10n.tr("添加账号"), systemImage: "plus")
+                    }
+                    Button { ArchiveImportPanel.choose { model.archives.prepare($0) } } label: {
+                        Label(L10n.tr("导入存档"), systemImage: "archivebox")
+                    }
+                    .help(L10n.tr("导入 .olm、.mbox 或 .eml 邮件存档（⇧⌘I）"))
                 }
                 .buttonStyle(.borderless)
             }

@@ -149,6 +149,15 @@ struct ReaderView: View {
                     .help(d.summary.fromAddress)
                 Spacer()
                 Text(d.summary.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                    .help(d.dateUncertain ? L10n.tr("原邮件没有可信的日期，这里显示的是推断的日期。") : "")
+            }
+            if let archive = d.archiveName {
+                HStack(spacing: 10) {
+                    Label(L10n.tr("存档 · \(archive)"), systemImage: "archivebox")
+                    if d.dateUncertain { Label(L10n.tr("日期不确定"), systemImage: "calendar.badge.exclamationmark") }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             if d.summary.folderRole == .junk {
                 Label(L10n.tr("来自垃圾箱"), systemImage: "xmark.bin")

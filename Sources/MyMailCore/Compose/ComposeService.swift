@@ -2,17 +2,19 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension Account {
-    public var canSend: Bool { SMTPEndpoint(account: self) != nil }
+    public var canSend: Bool { !isArchive && SMTPEndpoint(account: self) != nil }
 }
 
 extension MailService {
     private nonisolated var senderKey: String { "lastSender.\(directory.path)" }
 
     public func compose(kind: ComposeKind, accountID: String? = nil, sourceID: Int64? = nil) async throws -> ComposeDraft {
-        let list = try await store.accounts()
+        let all = try await store.accounts()
+        // Archives never send; replying to archive mail uses a mail account (spec 009 research R911).
+        let list = all.filter { !$0.isArchive }
         let preferred = accountID ?? UserDefaults.standard.string(forKey: senderKey)
         guard let sender = list.first(where: { $0.id == preferred }) ?? list.first else {
-            throw ComposeError.unavailableAccount
+            throw all.isEmpty ? ComposeError.unavailableAccount : ComposeError.archiveCannotSend
         }
         var draft = ComposeDraft(accountID: sender.id, kind: kind)
         if kind != .new {

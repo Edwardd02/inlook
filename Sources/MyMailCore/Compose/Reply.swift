@@ -64,7 +64,7 @@ extension MailService {
         let (text, partial, attachments) = try await store.quoteContent(source)
         var result = draft
         result.source = source
-        result.accountID = summary.accountID
+        if summary.folderRole != .archive { result.accountID = summary.accountID }
         let prefix = draft.kind.isReply ? "Re:" : "Fwd:"
         let subject = summary.subject.trimmingCharacters(in: .whitespaces)
         result.subject = subject.lowercased().hasPrefix(prefix.lowercased()) ? subject : "\(prefix) \(subject)"

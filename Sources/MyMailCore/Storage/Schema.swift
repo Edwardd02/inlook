@@ -2,23 +2,13 @@ import Foundation
 
 /// Tables from data-model.md. Constraints mirror the field rules documented there.
 enum Schema {
-    static let version = 7
+    static let version = 8
 
     static func create(in db: SQLiteDatabase) throws {
         try db.execute("""
-        CREATE TABLE IF NOT EXISTS account(
-            id TEXT PRIMARY KEY,
-            email TEXT NOT NULL,
-            display_name TEXT NOT NULL,
-            provider TEXT NOT NULL,
-            host TEXT NOT NULL,
-            port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
-            username TEXT NOT NULL,
-            created_at REAL NOT NULL,
-            auth \(authColumnSQL),
-            UNIQUE(email, host));
+        \(accountTableSQL(name: "account", ifNotExists: true))
 
-        \(folderTableSQL(name: "folder", roles: ["inbox", "sent", "junk"], ifNotExists: true))
+        \(folderTableV8SQL(name: "folder", ifNotExists: true))
 
         CREATE TABLE IF NOT EXISTS message(
             id INTEGER PRIMARY KEY,
@@ -84,10 +74,12 @@ enum Schema {
         """)
         try migrateMicrosoftAuth(in: db)
         try migrateFolderRoles(in: db)
+        try migrateArchiveSupport(in: db)
         try db.transaction {
             try addAuthColumn(in: db)
             try addComposeStorage(in: db)
             try addAIStorage(in: db)
+            try addArchiveStorage(in: db)
             try db.execute("""
                 CREATE TABLE IF NOT EXISTS mail_pin(message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,created_at REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS moved_attention(folder_id INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,validity INTEGER NOT NULL,uid INTEGER NOT NULL,pinned_at REAL,PRIMARY KEY(folder_id,validity,uid));
@@ -222,7 +214,140 @@ enum Schema {
         }
     }
 
-    /// Folder table DDL; `roles` lists the allowed values of `role` (data-model.md Folder.role).
+    /// v8 account table (spec 009 data-model.md Account): `kind` separates IMAP accounts from local archives,
+    /// and the IMAP-only rules (port range, one account per address and host) apply only to IMAP accounts.
+    static func accountTableSQL(name: String, ifNotExists: Bool = false) -> String {
+        """
+        CREATE TABLE \(ifNotExists ? "IF NOT EXISTS " : "")\(name)(
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            username TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            auth \(authColumnSQL),
+            kind TEXT NOT NULL DEFAULT 'imap' CHECK(kind IN ('imap', 'archive')),
+            CHECK(kind = 'archive' OR port BETWEEN 1 AND 65535));
+        """
+    }
+
+    /// v8 folder table (spec 009 data-model.md Folder): archive folders form a tree and an account may have many.
+    static func folderTableV8SQL(name: String, ifNotExists: Bool = false) -> String {
+        """
+        CREATE TABLE \(ifNotExists ? "IF NOT EXISTS " : "")\(name)(
+            id INTEGER PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK(role IN ('inbox', 'sent', 'junk', 'archive')),
+            path TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            uid_validity INTEGER NOT NULL DEFAULT 0,
+            uid_next INTEGER NOT NULL DEFAULT 0,
+            highest_modseq INTEGER,
+            max_uid INTEGER NOT NULL DEFAULT 0,
+            oldest_synced_uid INTEGER,
+            server_count INTEGER NOT NULL DEFAULT 0,
+            phase TEXT NOT NULL DEFAULT 'new' CHECK(phase IN ('new', 'backfilling', 'complete')),
+            last_full_reconcile REAL,
+            parent_id INTEGER REFERENCES folder(id) ON DELETE CASCADE);
+        """
+    }
+
+    /// v7 → v8: rebuilds `account` and `folder` with the archive rules. Foreign keys are off only around this.
+    private static func migrateArchiveSupport(in db: SQLiteDatabase) throws {
+        let needsAccount = try db.scalar("SELECT COUNT(*) FROM pragma_table_info('account') WHERE name = 'kind'") == 0
+        let needsFolder = try db.scalar("SELECT COUNT(*) FROM pragma_table_info('folder') WHERE name = 'parent_id'") == 0
+        if needsAccount || needsFolder {
+            try db.execute("PRAGMA foreign_keys=OFF")
+            defer { try? db.execute("PRAGMA foreign_keys=ON") }
+            try db.transaction {
+                if needsAccount {
+                    // A v2 database has no auth column yet: those accounts signed in with a password.
+                    let auth = try db.scalar("SELECT COUNT(*) FROM pragma_table_info('account') WHERE name = 'auth'") > 0 ? "auth" : "'password'"
+                    try db.execute(accountTableSQL(name: "account_v8"))
+                    try db.execute("""
+                        INSERT INTO account_v8(id,email,display_name,provider,host,port,username,created_at,auth,kind)
+                            SELECT id,email,display_name,provider,host,port,username,created_at,\(auth),'imap' FROM account;
+                        DROP TABLE account;
+                        ALTER TABLE account_v8 RENAME TO account;
+                        """)
+                }
+                if needsFolder {
+                    try db.execute(folderTableV8SQL(name: "folder_v8"))
+                    try db.execute("""
+                        INSERT INTO folder_v8(id,account_id,role,path,display_name,uid_validity,uid_next,highest_modseq,max_uid,
+                                oldest_synced_uid,server_count,phase,last_full_reconcile,parent_id)
+                            SELECT id,account_id,role,path,display_name,uid_validity,uid_next,highest_modseq,max_uid,
+                                oldest_synced_uid,server_count,phase,last_full_reconcile,NULL FROM folder;
+                        DROP TABLE folder;
+                        ALTER TABLE folder_v8 RENAME TO folder;
+                        """)
+                }
+                var broken = false
+                try db.query("PRAGMA foreign_key_check") { _ in broken = true }
+                if broken { throw DatabaseError(code: 19, message: "foreign key check failed after the v8 migration") }
+            }
+        }
+        try db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS account_imap_unique ON account(email, host) WHERE kind = 'imap';
+            CREATE UNIQUE INDEX IF NOT EXISTS folder_role_unique ON folder(account_id, role) WHERE role != 'archive';
+            CREATE UNIQUE INDEX IF NOT EXISTS folder_archive_path ON folder(account_id, path) WHERE role = 'archive';
+            CREATE INDEX IF NOT EXISTS folder_parent ON folder(parent_id) WHERE parent_id IS NOT NULL;
+            """)
+    }
+
+    /// v8 (spec 009 data-model.md): archive sources, dedupe keys and original-file names, import jobs and failures.
+    private static func addArchiveStorage(in db: SQLiteDatabase) throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS archive(
+                account_id TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+                created_at REAL NOT NULL,
+                sources TEXT NOT NULL DEFAULT '[]');
+            CREATE TABLE IF NOT EXISTS archive_message(
+                message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+                folder_id INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
+                dedupe_key TEXT NOT NULL CHECK(length(dedupe_key) <= 1000),
+                blob TEXT NOT NULL CHECK(length(blob) = 64),
+                date_uncertain INTEGER NOT NULL DEFAULT 0 CHECK(date_uncertain IN (0, 1)),
+                source TEXT NOT NULL DEFAULT '',
+                UNIQUE(folder_id, dedupe_key));
+            CREATE INDEX IF NOT EXISTS archive_message_blob ON archive_message(blob);
+            CREATE TABLE IF NOT EXISTS archive_import(
+                id INTEGER PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+                source_path TEXT NOT NULL,
+                format TEXT NOT NULL CHECK(format IN ('olm', 'eml', 'mbox')),
+                source_mailbox TEXT NOT NULL DEFAULT '',
+                target_folder_id INTEGER REFERENCES folder(id) ON DELETE SET NULL,
+                state TEXT NOT NULL CHECK(state IN ('running', 'completed', 'cancelled', 'interrupted', 'paused_disk', 'failed')),
+                total INTEGER NOT NULL DEFAULT 0 CHECK(total >= 0),
+                processed INTEGER NOT NULL DEFAULT 0 CHECK(processed >= 0),
+                imported INTEGER NOT NULL DEFAULT 0 CHECK(imported >= 0),
+                duplicates INTEGER NOT NULL DEFAULT 0 CHECK(duplicates >= 0),
+                skipped_non_mail INTEGER NOT NULL DEFAULT 0 CHECK(skipped_non_mail >= 0),
+                failed INTEGER NOT NULL DEFAULT 0 CHECK(failed >= 0),
+                date_uncertain INTEGER NOT NULL DEFAULT 0 CHECK(date_uncertain >= 0),
+                resume_after INTEGER NOT NULL DEFAULT 0 CHECK(resume_after >= 0),
+                bytes_needed INTEGER NOT NULL DEFAULT 0,
+                started_at REAL NOT NULL,
+                finished_at REAL,
+                error TEXT,
+                options TEXT NOT NULL DEFAULT '{}');
+            CREATE INDEX IF NOT EXISTS archive_import_account ON archive_import(account_id, started_at);
+            CREATE TABLE IF NOT EXISTS archive_import_failure(
+                id INTEGER PRIMARY KEY,
+                import_id INTEGER NOT NULL REFERENCES archive_import(id) ON DELETE CASCADE,
+                location TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '' CHECK(length(subject) <= 200),
+                reason TEXT NOT NULL CHECK(reason IN ('unreadable', 'not_mail', 'too_large', 'encrypted_entry',
+                    'unsupported_compression', 'missing_attachment', 'write_failed')),
+                raw_size INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS archive_import_failure_import ON archive_import_failure(import_id);
+            """)
+    }
+
+    /// Folder table DDL before v8; `roles` lists the allowed values of `role` (data-model.md Folder.role).
     static func folderTableSQL(name: String, roles: [String], ifNotExists: Bool = false) -> String {
         let allowed = roles.map { "'\($0)'" }.joined(separator: ", ")
         return """

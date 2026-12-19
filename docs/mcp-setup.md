@@ -115,7 +115,7 @@ If a step fails, go to [Troubleshooting](#troubleshooting).
 | Tool | Needs permission | Purpose | Key inputs |
 | --- | --- | --- | --- |
 | `list_accounts` | Read | Shared accounts with folder counts, pinned count, `can_send`, sync state. Call first. | none |
-| `search_messages` | Read | Find messages, newest first, paged | all optional: `query`, `account`, `folder` (`inbox`/`sent`/`junk`), `triage` (`primary`/`other`), `from`, `to`, `since`, `until` (ISO 8601, inclusive), `unread`, `pinned`, `limit` (1–50, default 20), `cursor` |
+| `search_messages` | Read | Find messages, newest first, paged | all optional: `query`, `account`, `folder` (`inbox`/`sent`/`junk`/`archive`), `folder_id` (one archive folder), `triage` (`primary`/`other`), `from`, `to`, `since`, `until` (ISO 8601, inclusive), `unread`, `pinned`, `limit` (1–50, default 20), `cursor` |
 | `get_message` | Read | One message as plain text plus attachment list | `id` (required), `offset` (bodies come in 16000-character segments; repeat with `offset = next_offset`) |
 | `create_draft` | Draft | Save a plain-text draft in inlook; never sends | `kind` (`new`/`reply`/`reply_all`/`forward`), `body` (≤ 100000 chars); `account`+`to`+`subject` for `new`; `source_id` for reply/forward |
 | `update_draft` | Draft | Change a draft the AI created, until the user opens it | `draft_id`, optional `to`/`cc`/`bcc`/`subject`/`body` |
@@ -128,10 +128,25 @@ Rules an agent must follow:
 - Message `id`s change when a message moves; do not store them for later sessions.
 - Reading never marks mail as read and never loads remote images.
 - For replies and forwards, give only your own text in `body`; inlook adds recipients, subject prefix, quote and
-  signature. Replies use the source message's account; do not pass another `account`.
+  signature. Replies use the source message's account; do not pass another `account`. Exception: replies to archive
+  mail use a mail account that can send (pass one as `account`, or inlook picks the first one opened to AI).
 - `move_to_junk` result per item: `moved`; `pending` (server unreachable, finishes later); `sender_rule_only` (account
   has no Junk folder: sender remembered, mail filed under Other); `skipped` with `reason` = `pinned` | `not_in_inbox` |
-  `not_found` | `in_progress`. Pinned mail is never moved.
+  `not_found` | `in_progress` | `archive`. Pinned mail is never moved.
+
+### Archive accounts
+
+The user can import old mail (Outlook for Mac `.olm`, `.mbox`, `.eml`) as **archive accounts**: read-only copies kept
+only on this Mac, never connected to a server. They appear to AI only after the user ticks them in Settings → AI Access.
+
+- `list_accounts`: `"archive": true`, `can_send: false`, `sync.state` always `idle`. Each archive folder is
+  `{"folder": "archive", "folder_id": <int>, "path": [...], "total": <int>}` (no unread count).
+- `search_messages`: omit `folder` to search everything shared, archives included; `folder: "archive"` searches only
+  archives; `folder_id` limits to one archive folder (`not_found` if it is not shared). Archive results carry
+  `"archive": true`, `folder_path`, `triage: null`, and `"date_uncertain": true` when the original had no usable date.
+- `get_message` on archive mail reads the stored original; it never goes online.
+- Archive mail cannot be sent from, moved or marked as junk: `create_draft` with an archive `account` returns
+  `unsupported`; `move_to_junk` skips archive mail with `reason: "archive"` and records nothing.
 - Every draft and junk move is listed in inlook's sidebar under **AI Activity**, where the user can undo it.
 
 ### Prompts
@@ -185,3 +200,4 @@ AI client sends what it reads to its model provider; which provider depends on t
 1. inlook：设置 → AI 访问，打开“允许 AI 访问邮件”，勾选账号；要起草或清理垃圾邮件，再分别打开对应权限。
 2. 把设置页“接入方式”里的 JSON 或 `claude mcp add` 命令复制到你的 AI 客户端，重启客户端。
 3. 直接问 AI，例如“总结我今天的邮件”。AI 做过的起草和移动都在侧边栏“AI 操作”里，可以撤销。
+4. 导入的历史邮件存档默认不给 AI 看；要让 AI 查阅，在“AI 访问”里勾选对应存档。AI 只能读存档，不能用它发信或移动邮件。

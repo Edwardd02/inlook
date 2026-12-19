@@ -32,6 +32,17 @@ struct AISettingsView: View {
                     Toggle(account.email, isOn: Binding(get: { ai.settings.accounts.contains(account.id) },
                                                         set: { ai.setAccount(account.id, open: $0) }))
                 }
+                // Archives are listed too, off until the user ticks them (spec 009 contracts/ui.md §7).
+                ForEach(model.archiveAccounts) { archive in
+                    Toggle(isOn: Binding(get: { ai.settings.accounts.contains(archive.id) },
+                                         set: { ai.setAccount(archive.id, open: $0) })) {
+                        HStack(spacing: 6) {
+                            Text(archive.displayName)
+                            Text(L10n.tr("存档")).font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(.quaternary)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if ai.settings.enabled && ai.settings.accounts.isEmpty && !model.accounts.isEmpty {
                     Text(L10n.tr("请至少选择一个账号，AI 才能看到邮件。")).font(.callout).foregroundStyle(.secondary)
                 }

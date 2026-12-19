@@ -30,6 +30,8 @@ actor SyncEngine {
 
     func session(for account: Account) throws -> AccountSession {
         guard !forgotten.contains(account.id) else { throw MailError.messageNotFound }
+        // Archives never connect to anything (spec 009 FR-909).
+        guard !account.isArchive else { throw MailError.archiveReadOnly }
         if let s = sessions[account.id] { return s }
         let credential: IMAPCredential
         switch account.auth {
@@ -201,7 +203,7 @@ actor SyncEngine {
 
     /// Runs one sync for the account and returns when it is finished.
     func sync(_ account: Account) async {
-        guard !forgotten.contains(account.id), !monitoringPaused else { return }
+        guard !account.isArchive, !forgotten.contains(account.id), !monitoringPaused else { return }
         if let t = running[account.id] {
             // A long backfill is running: ask it to check for new mail at its next step, then wait.
             wantsNewMail.insert(account.id)

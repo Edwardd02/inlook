@@ -23,6 +23,8 @@ public enum MailError: Error, Sendable, Equatable {
     case googleScopeMissing
     /// The sign-in did not complete (data-model.md MailError.googleSignInFailed)
     case googleSignInFailed(String)
+    /// The action needs a mail server, but the account is a local archive (spec 009 FR-911)
+    case archiveReadOnly
 
     public enum ReauthReason: String, Sendable, Equatable {
         /// invalid_grant: revoked, password changed, unused for a long time
@@ -58,6 +60,7 @@ public enum MailError: Error, Sendable, Equatable {
         case .microsoftAccessDenied: return L10n.tr("Microsoft 邮箱访问受限")
         case .googleScopeMissing: return L10n.tr("没有获得访问邮件的权限")
         case .googleSignInFailed: return L10n.tr("Google 登录没有完成")
+        case .archiveReadOnly: return L10n.tr("存档账号不支持此操作")
         }
     }
 
@@ -93,6 +96,7 @@ public enum MailError: Error, Sendable, Equatable {
         case .googleScopeMissing:
             return L10n.tr("在 Google 授权页面上需要勾选允许访问邮件，inlook 才能收信。inlook 只会执行你明确发起的操作。")
         case .googleSignInFailed: return L10n.tr("请重试；如果反复出现，请检查网络后再试。")
+        case .archiveReadOnly: return L10n.tr("存档只保存在这台 Mac 上，不连接任何服务器，不能移动、标为垃圾或发信。")
         }
     }
 

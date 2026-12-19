@@ -14,7 +14,14 @@ extension AppModel {
 
     func compose(_ kind: ComposeKind = .new, sourceID: Int64? = nil) {
         guard let service else { return }
-        guard !accounts.isEmpty else { showingAddAccount = true; return }
+        guard !accounts.isEmpty else {
+            if kind != .new, messages.first(where: { $0.id == sourceID })?.folderRole == .archive {
+                composeNotice = ComposeError.archiveCannotSend.localizedDescription
+            } else {
+                showingAddAccount = true
+            }
+            return
+        }
         var sender: String?
         if case .folder(let account, _) = sidebarSelection { sender = account }
         if kind.isReply {

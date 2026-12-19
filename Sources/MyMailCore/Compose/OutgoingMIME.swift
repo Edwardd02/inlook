@@ -62,47 +62,12 @@ enum OutgoingMIME {
     }
 
     private static func address(_ mailbox: Mailbox) -> String {
-        guard !mailbox.name.isEmpty else { return mailbox.email }
-        return "\(words(mailbox.name)) <\(mailbox.email)>"
+        MIMEWriting.address(name: mailbox.name, email: mailbox.email)
     }
 
-    // Each RFC 2047 word fits on one line and is independently decodable.
-    private static func words(_ value: String) -> String {
-        var words: [String] = []
-        var bytes = Data()
-        func flush() {
-            guard !bytes.isEmpty else { return }
-            words.append("=?UTF-8?B?\(bytes.base64EncodedString())?=")
-            bytes.removeAll(keepingCapacity: true)
-        }
-        for scalar in value.unicodeScalars {
-            if bytes.count + scalar.utf8.count > 42 { flush() }
-            bytes.append(contentsOf: scalar.utf8)
-        }
-        flush()
-        return words.joined(separator: "\r\n ")
-    }
+    private static func words(_ value: String) -> String { MIMEWriting.words(value) }
 
-    // RFC 2231 continuations must not split a percent escape.
-    private static func filenameParameter(_ filename: String) -> String {
-        var pieces: [String] = []
-        var part = "UTF-8''"
-        for byte in filename.utf8 {
-            let token: String
-            switch byte {
-            case 65...90, 97...122, 48...57, 45, 46, 95: token = String(UnicodeScalar(byte))
-            default: token = String(format: "%%%02X", byte)
-            }
-            if part.utf8.count + token.utf8.count > 60 {
-                pieces.append(part)
-                part = ""
-            }
-            part += token
-        }
-        if pieces.isEmpty { return "filename*=" + part }
-        pieces.append(part)
-        return pieces.enumerated().map { "filename*\($0.offset)*=\($0.element)" }.joined(separator: ";\r\n ")
-    }
+    private static func filenameParameter(_ filename: String) -> String { MIMEWriting.filenameParameter(filename) }
 
     private static func writeAttachment(_ attachment: DraftAttachment, in directory: URL, to output: FileHandle) throws {
         let missing = ComposeError.missingAttachment(attachment.filename)

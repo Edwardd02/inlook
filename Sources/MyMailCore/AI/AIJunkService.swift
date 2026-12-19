@@ -59,11 +59,13 @@ public actor AIJunkService {
         var changed = Set<String>()
         var moved = Set<String>()
         var seen = Set<Int64>()
+        var archived = false
         for request in requests {
             guard seen.insert(request.id).inserted else { continue }
             guard let m = try? await store.message(id: request.id), policy.allows(account: m.summary.accountID) else {
                 results.append(Self.skipped(request.id, "not_found")); continue
             }
+            if m.summary.folderRole == .archive { archived = true; results.append(Self.skipped(request.id, "archive")); continue }
             if m.summary.folderRole != .inbox { results.append(Self.skipped(request.id, "not_in_inbox")); continue }
             if m.summary.pinnedAt != nil { results.append(Self.skipped(request.id, "pinned")); continue }
             // Claim the message before any suspension point, so a concurrent request cannot claim it too.
@@ -101,7 +103,8 @@ public actor AIJunkService {
         for account in moved { await mail.refresh(account) }
         if batch != nil { mail.emit(.aiActivityChanged) }
         var out: [String: JSONValue] = ["results": .array(results), "sender_rules_added": JSONValue(rules),
-                                        "note": .string(L10n.tr("用户可在 inlook 的 AI 操作记录中撤销。"))]
+                                        "note": .string(archived ? L10n.tr("用户可在 inlook 的 AI 操作记录中撤销。存档账号不支持移入垃圾箱。")
+                                                                 : L10n.tr("用户可在 inlook 的 AI 操作记录中撤销。"))]
         out["batch"] = batch.map { .int($0) } ?? .null
         return .object(out)
     }

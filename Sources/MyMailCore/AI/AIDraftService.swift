@@ -29,6 +29,7 @@ public actor AIDraftService {
             guard let accountID = try args.string("account") else { throw MCPError.invalidParams(L10n.tr("新邮件需要 account")) }
             try policy.requireAccount(accountID, what: .account)
             guard let account = accounts.first(where: { $0.id == accountID }) else { throw AIAccessPolicy.notFound(.account) }
+            if account.isArchive { throw AIToolFailure(.unsupported, L10n.tr("存档账号不能发信")) }
             guard account.canSend else { throw AIToolFailure(.unsupported, L10n.tr("此账号无法发信，不能为它起草邮件")) }
             draft = try await mail.compose(kind: .new, accountID: accountID)
         } else {
@@ -36,12 +37,29 @@ public actor AIDraftService {
             guard let source = try? await mail.store.message(id: sourceID), policy.allows(account: source.summary.accountID) else {
                 throw AIAccessPolicy.notFound()
             }
-            let accountID = source.summary.accountID
-            if let requested = try args.string("account"), requested != accountID {
-                throw MCPError.invalidParams(L10n.tr("回复和转发使用原邮件所在的账号，请不要指定其他 account"))
-            }
-            guard accounts.first(where: { $0.id == accountID })?.canSend == true else {
-                throw AIToolFailure(.unsupported, L10n.tr("原邮件所在的账号无法发信，不能起草回复或转发"))
+            var accountID = source.summary.accountID
+            if source.summary.folderRole == .archive {
+                // Archive mail is answered from a mail account the AI may use (spec 009 contracts/ai-access.md).
+                let senders = accounts.filter { !$0.isArchive && $0.canSend && policy.allows(account: $0.id) }
+                if let requested = try args.string("account") {
+                    if accounts.first(where: { $0.id == requested })?.isArchive == true {
+                        throw AIToolFailure(.unsupported, L10n.tr("存档账号不能发信"))
+                    }
+                    guard let chosen = senders.first(where: { $0.id == requested }) else { throw AIAccessPolicy.notFound(.account) }
+                    accountID = chosen.id
+                } else {
+                    guard let first = senders.first else {
+                        throw AIToolFailure(.unsupported, L10n.tr("存档不能发信，请先开放一个可以发信的账号"))
+                    }
+                    accountID = first.id
+                }
+            } else {
+                if let requested = try args.string("account"), requested != accountID {
+                    throw MCPError.invalidParams(L10n.tr("回复和转发使用原邮件所在的账号，请不要指定其他 account"))
+                }
+                guard accounts.first(where: { $0.id == accountID })?.canSend == true else {
+                    throw AIToolFailure(.unsupported, L10n.tr("原邮件所在的账号无法发信，不能起草回复或转发"))
+                }
             }
             do { draft = try await mail.compose(kind: kind, accountID: accountID, sourceID: sourceID) }
             catch MailError.messageNotFound { throw AIAccessPolicy.notFound() }

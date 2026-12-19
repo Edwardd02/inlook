@@ -6,6 +6,8 @@ struct AISearchQuery: Sendable {
     var query = ""
     var account: String?
     var folder: FolderRole?
+    /// One archive folder (spec 009 contracts/ai-access.md).
+    var folderID: Int64?
     var triage: MailCategory?
     var from: String?
     var to: String?
@@ -33,13 +35,15 @@ struct AIMessageRow: Sendable {
     var seen: Bool
     var hasAttachments: Bool
     var pinned: Bool
+    var folderPath: [String] = []
+    var dateUncertain = false
 
     /// “主要/其它” for inbox mail; nil elsewhere.
     var triage: String? {
         switch folder {
         case .inbox: return fromSpamSender ? "other" : "primary"
         case .junk: return "other"
-        case .sent: return nil
+        case .sent, .archive: return nil
         }
     }
 }
@@ -52,6 +56,8 @@ struct AISearchResult: Sendable {
 }
 
 struct AIFolderCount: Sendable {
+    var folderID: Int64 = 0
+    var path: [String] = []
     var accountID: String
     var role: FolderRole
     var total: Int
@@ -71,7 +77,8 @@ actor AIMailReader {
 
     private static let columns = """
         m.id, f.account_id, f.role, \(MailStore.fromSpamSender), m.date, m.from_name, m.from_addr, m.to_list, m.subject,
-        m.snippet, m.seen, m.has_attachments, EXISTS(SELECT 1 FROM mail_pin p WHERE p.message_id = m.id)
+        m.snippet, m.seen, m.has_attachments, EXISTS(SELECT 1 FROM mail_pin p WHERE p.message_id = m.id), f.path,
+        COALESCE((SELECT a.date_uncertain FROM archive_message a WHERE a.message_id = m.id), 0)
         """
 
     func search(_ q: AISearchQuery) throws -> AISearchResult {
@@ -80,6 +87,7 @@ actor AIMailReader {
         var args: [SQLValue] = q.accounts.map { .text($0) }
         if let account = q.account { conditions.append("f.account_id = ?"); args.append(.text(account)) }
         if let folder = q.folder { conditions.append("f.role = ?"); args.append(.text(folder.rawValue)) }
+        if let folderID = q.folderID { conditions.append("f.id = ?"); args.append(.int(folderID)) }
         switch q.triage {
         case .primary?: conditions.append("f.role = 'inbox' AND NOT \(MailStore.fromSpamSender)")
         case .other?: conditions.append("(f.role = 'junk' OR (f.role = 'inbox' AND \(MailStore.fromSpamSender)))")
@@ -111,10 +119,13 @@ actor AIMailReader {
                                          query: q.query, offset: 0, limit: q.limit + 1)
         var rows: [AIMessageRow] = []
         try db.query(page.sql, page.args) { r in
-            rows.append(AIMessageRow(id: r.int(0), accountID: r.text(1), folder: FolderRole(rawValue: r.text(2)) ?? .inbox,
+            let role = FolderRole(rawValue: r.text(2)) ?? .inbox
+            rows.append(AIMessageRow(id: r.int(0), accountID: r.text(1), folder: role,
                                      fromSpamSender: r.int(3) != 0, date: Date(timeIntervalSince1970: r.double(4)),
                                      fromName: r.text(5), fromAddress: r.text(6), to: r.text(7), subject: r.text(8),
-                                     snippet: r.text(9), seen: r.int(10) != 0, hasAttachments: r.int(11) != 0, pinned: r.int(12) != 0))
+                                     snippet: r.text(9), seen: r.int(10) != 0, hasAttachments: r.int(11) != 0, pinned: r.int(12) != 0,
+                                     folderPath: role == .archive ? r.text(13).components(separatedBy: archivePathSeparator) : [],
+                                     dateUncertain: r.int(14) != 0))
         }
         let more = rows.count > q.limit
         rows = Array(rows.prefix(q.limit))
@@ -134,10 +145,12 @@ actor AIMailReader {
         try db.query("""
             SELECT f.account_id, f.role, f.phase,
                    (SELECT COUNT(*) FROM message m WHERE m.folder_id = f.id),
-                   (SELECT COUNT(*) FROM message m WHERE m.folder_id = f.id AND m.seen = 0)
-            FROM folder f WHERE f.account_id IN (\(marks)) ORDER BY f.account_id, f.role
+                   (SELECT COUNT(*) FROM message m WHERE m.folder_id = f.id AND m.seen = 0), f.id, f.path
+            FROM folder f WHERE f.account_id IN (\(marks)) ORDER BY f.account_id, f.role, f.path
             """, accounts.map { .text($0) }) { r in
-            out.append(AIFolderCount(accountID: r.text(0), role: FolderRole(rawValue: r.text(1)) ?? .inbox,
+            let role = FolderRole(rawValue: r.text(1)) ?? .inbox
+            out.append(AIFolderCount(folderID: r.int(5), path: role == .archive ? r.text(6).components(separatedBy: archivePathSeparator) : [],
+                                     accountID: r.text(0), role: role,
                                      total: Int(r.int(3)), unread: Int(r.int(4)), complete: r.text(2) == "complete"))
         }
         return out

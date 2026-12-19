@@ -71,7 +71,7 @@ public struct DraftSummary: Identifiable, Equatable, Sendable {
 }
 
 public enum ComposeError: Error, Equatable, LocalizedError {
-    case configurationFailed(String), invalidField(String), missingAttachment(String), unavailableAccount, staleDraft, busy, saveFailed
+    case configurationFailed(String), invalidField(String), missingAttachment(String), unavailableAccount, archiveCannotSend, staleDraft, busy, saveFailed
 
     public var errorDescription: String? {
         switch self {
@@ -79,6 +79,7 @@ public enum ComposeError: Error, Equatable, LocalizedError {
         case .invalidField(let field): L10n.tr("请检查\(field)格式")
         case .missingAttachment(let name): L10n.tr("无法读取“\(name)”，请移除或重新选择")
         case .unavailableAccount: L10n.tr("此账号无法发信，请切换发件人或检查登录状态")
+        case .archiveCannotSend: L10n.tr("存档账号不能发信。请先添加一个可以发信的邮箱账号，再回复或转发。")
         case .staleDraft: L10n.tr("草稿已更改或已移除，请检查草稿列表")
         case .busy: L10n.tr("邮件正在处理，请稍候")
         case .saveFailed: L10n.tr("草稿未保存，请检查磁盘空间后重试")

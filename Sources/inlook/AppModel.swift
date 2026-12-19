@@ -8,11 +8,24 @@ enum SidebarItem: Hashable {
     /// AI 操作记录 (spec 008 contracts/ui.md).
     case aiActivity
     case folder(String, FolderRole)
+    /// A whole archive, or one of its folders (spec 009 contracts/ui.md §4).
+    case archive(String)
+    case archiveFolder(String, Int64)
 
     var scope: Scope {
         switch self {
         case .allInboxes, .drafts, .aiActivity: return .allInboxes
         case .folder(let id, let role): return .folder(id, role)
+        case .archive(let id): return .archive(id)
+        case .archiveFolder(let id, let folder): return .archiveFolder(id, folder)
+        }
+    }
+
+    /// The archive this item belongs to, if any.
+    var archiveID: String? {
+        switch self {
+        case .archive(let id), .archiveFolder(let id, _): return id
+        default: return nil
         }
     }
 }
@@ -27,7 +40,9 @@ final class AppModel {
     let service: MailService?
     var startupError: String?
 
+    /// Mail accounts (IMAP); archives are kept apart in `archiveAccounts` (spec 009).
     var accounts: [Account] = []
+    var archiveAccounts: [Account] = []
     var sidebarSelection: SidebarItem? = .allInboxes
     var category: MailCategory = .primary
     /// Number of messages waiting for the “全部标为已读” confirmation; nil when no confirmation is shown.
@@ -44,6 +59,7 @@ final class AppModel {
     }
     let attention = AttentionController()
     let ai = AIAccessController()
+    let archives = ArchiveController()
     var openMainWindow: (() -> Void)?
     private var started = false
     private var eventTask: Task<Void, Never>?
@@ -104,19 +120,20 @@ final class AppModel {
         switch item {
         case .allInboxes, .drafts, .aiActivity: return .other(nil)
         case .folder(let id, .inbox): return .other(id)
-        case .folder: return item.scope
+        case .folder, .archive, .archiveFolder: return item.scope
         }
     }
 
     /// The 主要/其它 switch applies to inbox views only, never to 已发送 (FR-104).
     var showsCategoryPicker: Bool {
         if case .folder(_, .sent)? = sidebarSelection { return false }
+        if sidebarSelection?.archiveID != nil { return false }
         return true
     }
 
     func unreadCount(for category: MailCategory) -> Int {
         switch sidebarSelection ?? .allInboxes {
-        case .drafts, .aiActivity: return 0
+        case .drafts, .aiActivity, .archive, .archiveFolder: return 0
         case .allInboxes: return category == .primary ? unread.total : unread.other
         case .folder(let id, _): return (category == .primary ? unread.byAccount[id] : unread.otherByAccount[id]) ?? 0
         }
@@ -128,7 +145,13 @@ final class AppModel {
         statuses.values.contains { if case .syncing = $0.state { return true } else { return false } }
     }
 
-    func account(_ id: String) -> Account? { accounts.first { $0.id == id } }
+    func account(_ id: String) -> Account? { accounts.first { $0.id == id } ?? archiveAccounts.first { $0.id == id } }
+
+    /// Splits what the service lists into mail accounts and archives.
+    func apply(_ all: [Account]) {
+        accounts = all.filter { !$0.isArchive }
+        archiveAccounts = all.filter(\.isArchive)
+    }
 
     // MARK: Lifecycle
 
@@ -137,13 +160,14 @@ final class AppModel {
         guard let service, !started else { return }
         started = true
         attention.open = { [weak self] account, target in self?.openNotification(account, target: target) }
-        accounts = await service.accounts()
-        if accounts.isEmpty { showingAddAccount = true }
+        apply(await service.accounts())
+        if accounts.isEmpty && archiveAccounts.isEmpty { showingAddAccount = true }
         reload()
         updateStorage()
         await loadSpamSenders()
         await loadDrafts()
         await attention.start(service: service)
+        await archives.start(service: service)
         await service.startAutoRefresh()
         await service.refresh()
         eventTask = Task { [weak self] in
@@ -176,15 +200,19 @@ final class AppModel {
             Task { await loadDrafts() }
         case .aiActivityChanged:
             ai.activityChanged()
+        case .archiveImportChanged(let status):
+            archives.importChanged(status)
         }
     }
 
     func reloadAccounts() async {
         guard let service else { return }
-        accounts = await service.accounts()
+        apply(await service.accounts())
         statuses = statuses.filter { account($0.key) != nil }
         await attention.reconcileAccounts(Set(accounts.map(\.id)))
         if case .folder(let id, _) = sidebarSelection, account(id) == nil { sidebarSelection = .allInboxes }
+        if let id = sidebarSelection?.archiveID, account(id) == nil { sidebarSelection = .allInboxes }
+        await archives.reload()
         reload()
         updateStorage()
     }
@@ -320,6 +348,7 @@ final class AppModel {
     var canMarkAllRead: Bool {
         if sidebarSelection == .drafts { return false }
         if case .folder(_, .sent)? = sidebarSelection { return messages.contains { !$0.seen } }
+        if sidebarSelection?.archiveID != nil { return messages.contains { !$0.seen } }
         return unreadCount(for: category) > 0 || messages.contains { !$0.seen }
     }
 
@@ -415,7 +444,7 @@ final class AppModel {
 
     func added(_ account: Account) async {
         guard let service else { return }
-        accounts = await service.accounts()
+        apply(await service.accounts())
         sidebarSelection = .allInboxes
         statuses[account.id] = await service.status(account.id)
         reload()
