@@ -1,163 +1,200 @@
-# inlook
+<p align="center">
+  <img src="Resources/inlook.png" width="128" alt="inlook app icon">
+</p>
 
-inlook 是一个支持简体中文、English 和日本語的 macOS 邮件客户端。可合并查看多个账号的收件箱，也能单独浏览收件箱和已发送邮件。提供收信、阅读、附件、本地搜索，以及纯文本的写信、回复、转发和本机草稿。
+<h1 align="center">inlook: a native, local-first email client for macOS</h1>
 
-## 启动已打包的应用
+<p align="center">
+  Unified inbox, instant local search, and an MCP server that lets AI assistants work with your mail on your terms.
+</p>
 
-在 Finder 打开项目的 build 文件夹，双击 inlook.app。也可在项目根目录运行 `open build/inlook.app`。如果旧版 MyMail 仍在运行，先按 ⌘Q 退出。两个版本共用本地数据目录和钥匙串服务，无需重新导入邮件。
+<p align="center">
+  <a href="https://github.com/Edwardd02/inlook/releases/latest"><img src="https://img.shields.io/github/v/release/Edwardd02/inlook" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-15%2B-black" alt="macOS 15 or later">
+  <img src="https://img.shields.io/badge/Swift-6-orange" alt="Swift 6">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-blue" alt="License: MITNC-1.0"></a>
+</p>
 
-## 从源码构建
+<p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-需要 macOS 15 或以上版本、带 Swift 6 工具链的 Xcode。项目使用 SwiftUI、WebKit、Network、SQLite 和系统钥匙串，无第三方依赖。
+**inlook is a free, source-available IMAP email client for Mac, written in Swift and SwiftUI.** It brings several mailboxes into one three-pane window, keeps a searchable copy of your mail on your own Mac, and connects directly to your mail provider without a relay server. It also includes an optional [Model Context Protocol (MCP)](docs/mcp-setup.md) server, so AI clients such as Claude, Cursor or Codex can search mail, summarize it and draft replies. That access is off by default, and AI can never send or delete mail.
 
-```sh
-swift test
+![inlook on macOS: unified inbox, message list and reading pane](docs/images/inlook-en.png)
+
+[Download](https://github.com/Edwardd02/inlook/releases/latest) · [Install](#install) · [Supported email providers](#supported-email-providers) · [AI and MCP](#ai-email-access-with-mcp) · [Privacy](#privacy-and-security) · [FAQ](#faq)
+
+## At a glance
+
+| | |
+| --- | --- |
+| **What it is** | Desktop email client for macOS |
+| **Platform** | macOS 15 or later, Apple silicon and Intel |
+| **Protocols** | IMAP and SMTP over TLS, with IMAP IDLE for prompt delivery |
+| **Mail storage** | Local SQLite database with full-text search |
+| **AI integration** | Built-in local MCP server, off by default |
+| **Archive import** | Outlook for Mac `.olm`, `.mbox`, `.eml` |
+| **Interface languages** | English, Simplified Chinese, Japanese |
+| **Built with** | Swift 6, SwiftUI, WebKit; no third-party packages |
+| **Price and license** | Free, [MITNC-1.0](#license) (source-available) |
+| **Status** | Early release, see [Current limitations](#current-limitations) |
+
+## Features
+
+- **Unified inbox.** Read all accounts together or one at a time, with pinned messages and a Primary / Other split based on your server's Junk folder and the senders you marked. No algorithm decides what matters.
+- **Fast local search.** Searches run on your Mac, work offline, and match substrings and Chinese text. In a synthetic benchmark of 100,000 messages, the first page of results had a 95th-percentile query time below 0.1 seconds.
+- **Filters.** Narrow any list by account, date, unread state or attachments, alone or combined with keywords.
+- **Plain-text composing.** Inline replies, forwards, attachments, per-account signatures, address completion from your own mail, and drafts that save themselves.
+- **AI access you control.** Choose which accounts AI can see and which permissions it has. Moves can be undone, and every access is logged.
+- **Outlook archive import.** Keep mail from an old Outlook, Apple Mail or Thunderbird mailbox as a read-only, searchable archive on your Mac.
+- **Safe reading.** Scripts in messages never run, and remote images can be blocked by default.
+
+## Install
+
+1. Download the zip file from the [latest release](https://github.com/Edwardd02/inlook/releases/latest).
+2. Unzip it and move `inlook.app` to your Applications folder.
+3. Open inlook. macOS blocks the first launch because this release is **not notarized by Apple**. Dismiss the message, go to **System Settings → Privacy & Security**, and click **Open Anyway**.
+4. Enter your email address, then the app password or authorization code from your provider.
+
+To check your download, run this in the folder that contains both the zip and its `.sha256` file:
+
+```bash
+shasum -a 256 -c inlook-*-macos.zip.sha256
+```
+
+If you prefer not to run an app without notarization, [build it from source](#build-from-source).
+
+## Supported email providers
+
+inlook detects server settings from your address, including custom domains hosted by known providers.
+
+| Provider | Sign-in with the downloaded app | Notes |
+| --- | --- | --- |
+| Gmail, Google Workspace | [App password](https://myaccount.google.com/apppasswords) | Needs 2-Step Verification; an organization may disable app passwords |
+| iCloud Mail | [App-specific password](https://account.apple.com/) | |
+| QQ Mail, Foxmail, Tencent Exmail | Authorization code | Sending has not been tested against live servers |
+| NetEase 163, 126 | Authorization code | Sending has not been tested against live servers |
+| Other IMAP servers | Password | Uses TLS on port 993 by default; set SMTP in the account's compose settings |
+| Outlook.com, Microsoft 365 | Not available | Requires your own build, see below |
+
+**Why is there no "Sign in with Google" or Microsoft button in the download?** Browser sign-in needs an OAuth client ID registered by whoever builds the app. Release packages contain no Google or Microsoft client IDs. To use browser sign-in, register your own client and build from source: [Google guide](specs/003-google-oauth-login/google-cloud-setup.md), [Microsoft guide](specs/006-microsoft-login/microsoft-setup.md) (both in Chinese).
+
+## AI email access with MCP
+
+inlook includes a local [MCP](https://modelcontextprotocol.io) server for your mail. Any MCP client that supports stdio servers can use it.
+
+1. In inlook, open **Settings → AI Access**, turn on **Allow AI to access mail**, and select accounts.
+2. Register the server in your AI client:
+
+```json
+{
+  "mcpServers": {
+    "inlook": {
+      "command": "/Applications/inlook.app/Contents/MacOS/inlook-mcp"
+    }
+  }
+}
+```
+
+3. Ask something like "Summarize today's mail" or "Draft a reply to the latest invoice".
+
+| AI can, with your permission | AI cannot |
+| --- | --- |
+| Search and read mail in the accounts you select | Send mail |
+| Save drafts for you to review and send | Delete mail or change its read state |
+| Move mail to Junk, with a reason and undo | See passwords, tokens or accounts you did not select |
+
+By default, moving two or more messages at once waits for your confirmation. See the [MCP setup guide](docs/mcp-setup.md) for client configuration, tools and troubleshooting.
+
+## Import an Outlook for Mac archive
+
+Choose **File → Import Mail Archive** and select an `.olm`, `.mbox` or `.eml` file, or a folder of `.eml` files. inlook keeps the folder structure, skips duplicates, and lists any message it could not read. The archive stays on your Mac and never connects to a server.
+
+Only legacy Outlook for Mac can export `.olm` files. Windows `.pst` files are not supported.
+
+## Privacy and security
+
+- **Direct connections.** Mail travels between your Mac and your mail provider. inlook has no relay server, ads or analytics.
+- **Credentials in Keychain.** Passwords and tokens are stored in the macOS Keychain.
+- **Local mail database.** Messages are stored in `~/Library/Application Support/MyMail`. inlook does not encrypt this database separately, so turn on FileVault to protect data at rest.
+- **Remote images.** They load by default, which can tell a sender that you opened a message. You can block them in Settings.
+- **AI is your choice.** inlook uploads nothing to an AI service, but the AI client you connect sends the mail it reads to its own model provider.
+
+## Build from source
+
+You need macOS 15 or later and Xcode with a Swift 6 toolchain.
+
+```bash
+git clone https://github.com/Edwardd02/inlook.git
+cd inlook
 scripts/build-app.sh
 open build/inlook.app
 ```
 
-脚本优先使用 Apple Development 证书，找不到证书时使用本机临时签名。临时签名在重新构建后可能导致钥匙串再次询问。可用环境变量 `SIGN_IDENTITY` 指定签名身份。脚本会把额外参数传给 SwiftPM。
+Run the tests with:
 
-应用图标的透明底原图在 `Resources/inlook.png`。更换原图后，先运行 `scripts/build-icon.sh` 生成多尺寸的 `Resources/inlook.icns`，再重新打包应用。
-
-## 窗口布局
-
-首次打开时，主窗口居中，宽度取当前显示器可用宽度的 85%，高度取可用高度的 90%。侧边栏、邮件列表和阅读区约占窗口宽度的 16%、19% 和 65%，窄窗口优先保证各栏可读。分隔线可手动调整，后续启动沿用 macOS 窗口恢复行为。详见[界面约定](specs/001-mail-reader/contracts/ui.md)。
-
-## 界面语言
-
-首次启动默认跟随 macOS 语言；系统不是中、英、日文时使用 English。可在“设置 → 通用 → 界面语言”中固定为简体中文、English 或日本語。切换后退出并重新打开 inlook 才会完整应用到菜单、账号与同步提示、写信、登录、通知和错误信息；邮件原文与服务器返回的技术详情不会被翻译。
-
-## 添加账号
-
-打包版会用系统默认浏览器打开 Google。授权完成后，若浏览器询问是否打开 inlook，请选“打开”。如果直接关掉了网页，回到 inlook 点“取消登录”后即可重试。重新登录和改用 Google 登录时也能在对应的账号旁取消。
-
-首次启动时填写邮箱地址：Google 邮箱直接用 Google 账号登录，其它邮箱填写密码或授权码。应用按地址自动识别服务器：常见邮箱直接识别，学校或公司域名会通过系统 DNS 查询其 MX 记录（例如 brown.edu 识别为由 Google 托管）；无法识别时推测 `imap.<域名>` 并展开高级设置供核对。登录失败的原因和做法显示在密码框下方，服务器原话收在“详细信息”中。客户端使用隐式 TLS，默认端口 993。登录和收件箱验证成功后，应用才保存账号。请只在本机应用的密码框里填写凭据。
-
-| 邮箱 | 应用预设的服务器 | 获取凭据的入口 |
-| --- | --- | --- |
-| Gmail 与 Google 托管的学校/公司邮箱 | imap.gmail.com | 默认“用 Google 登录”（见下节）。备选：高级设置中打开“改用应用专用密码”，开启两步验证后在 [应用专用密码](https://myaccount.google.com/apppasswords) 中生成。 |
-| QQ、Foxmail | imap.qq.com | 网页邮箱设置中开启 IMAP 服务，按照提示生成授权码。 |
-| 网易 163、126 | imap.163.com、imap.126.com | 网页邮箱设置的 POP3/SMTP/IMAP 页面中开启 IMAP 并新增客户端授权密码。 |
-| iCloud | imap.mail.me.com | 在 [Apple 账户](https://account.apple.com/) 的登录与安全中生成 App 专用密码。 |
-| 腾讯企业邮箱 | imap.exmail.qq.com | 在企业邮箱网页版设置中生成客户端专用密码，具体取决于组织策略。 |
-| 其他 IMAP | 手动填写 | 使用服务商提供的主机、TLS 端口、用户名和允许 IMAP 登录的密码。 |
-
-## 用 Google 登录
-
-Gmail 和由 Google 托管的学校/公司邮箱（例如 brown.edu）在添加时不需要密码：点“用 Google 登录”，系统会打开 Google 自己的登录页面，支持学校单点登录、两步验证和通行密钥；在 Google 页面同意授权后自动回到 inlook 完成添加。inlook 看不到 Google 密码，登录授权只保存在钥匙串中，并在后台自动续期。
-
-- **需要先配置客户端**：按 [google-cloud-setup.md](specs/003-google-oauth-login/google-cloud-setup.md) 在自己的 Google Cloud 项目里创建“iOS”类型的 OAuth 客户端并发布为“正式版”，然后复制 `Config/google-oauth.env.example` 为 `Config/google-oauth.env`，填入客户端 ID，再运行 `scripts/build-app.sh`。该文件不会提交到 git。没有配置时，“用 Google 登录”自动隐藏，Gmail 使用应用专用密码。
-- **“Google 尚未验证此应用”**：自用的客户端未经 Google 审核，登录时会出现这个提示，点“高级 → 转到 inlook”即可。
-- **需要重新登录**：如果在 Google 账号里撤销了 inlook 的访问或修改了密码，侧边栏会显示“需要重新登录”，点一下重新登录即可恢复，已下载的邮件都保留。网络问题只显示为临时状态并自动重试。
-- **被管理员拦截**：学校或公司可能禁止未审核的应用访问邮件。此时 Google 页面会显示“访问被阻止”，inlook 会说明原因；只能请 IT 部门允许 inlook，或在组织允许时改用应用专用密码。
-- 已经用应用专用密码添加的 Gmail 账号照常可用，也可以在“设置 → 账号”中点“改用 Google 登录…”。删除 Google 账号时，inlook 会同时尝试在 Google 撤销授权。
-
-## Microsoft 登录
-
-Outlook.com 与 Microsoft 365 账号可通过微软网页登录；不在应用里输入微软密码。构建时需在 Microsoft Entra 注册公共客户端，授予 Exchange Online 委托 IMAP 与 SMTP 权限，再按 [Microsoft 配置步骤](specs/006-microsoft-login/microsoft-setup.md) 将客户端 ID 配置到本机 `Config/microsoft-oauth.env` 并重建。此 ID 是公开客户端标识，不是密钥。微软网页登录、收信及发信权限分别处理；组织策略可能阻止 IMAP 或 SMTP AUTH。未配置时，添加账号界面会显示说明，其他邮箱功能不受影响。
-
-## 写信与回复
-
-- **写新邮件**：按 ⌘N 或点工具栏的“写邮件”，在独立窗口里写，主窗口照常阅读和搜索。发件人默认是当前浏览的账号；在全部收件箱中用上次成功发信的账号。“抄送 / 密送”按需展开，密送地址不会出现在其他人收到的邮件里。只支持纯文本，可添加多个附件。
-- **回复**：阅读区右上角点“回复”，编辑器在原文下方展开，光标在引用上方。旁边的菜单里有“回复全部”（去掉自己的地址和重复地址）和“转发”（独立窗口，带原附件，收件人为空）。旧邮件第一次回复时会联网补取回复地址；离线时收件人栏提示手填。
-- **草稿**：写信时自动保存在本机。关窗、切换邮件或退出应用都不会弹出保存确认；只打开没写内容的编辑器不留草稿。底栏显示保存状态和时间。侧边栏“草稿”可继续编辑；写信窗口和草稿列表都有丢弃按钮，丢弃后主窗口底部可撤销，直到你关闭提示或退出应用。草稿不同步到网页或手机。
-- **地址补全**：收件人、抄送和密送栏可按本机邮件记录搜索姓名或邮箱，候选通过键盘或鼠标明确选择。只用本机邮件字段，不读取系统通讯录或上传联系人。
-- **签名与发件服务**：在“设置 → 账号 → 写信设置…”中为每个账号编辑纯文本签名。手动配置的密码账号可设置独立 SMTP 主机和凭据；验证只做安全连接及认证，不会发送测试邮件。OAuth 邮箱只连接官方发件服务。
-- **附件**：文件可拖入写信窗口；阅读区附件旁提供拖出入口，未缓存附件按需下载。
-- **发送**：只有点“发送”才会提交，不会自动重发。没有任何收件人时不能发送，底栏会说明。被拒收或离线时内容保留，并在发送按钮旁说明原因；连接中断、无法判断是否已发出时会提示“发送结果未知，请先检查已发送邮件”，请核对后再决定是否重发。
-- **支持发信的账号**：Gmail 与 Google 托管邮箱（smtp.gmail.com，已发送副本由 Google 自动保存）、iCloud（smtp.mail.me.com）、QQ、腾讯企业邮、网易 163/126。后三类尚未实机验证，也暂不确定服务商是否自动保存已发送副本。手动填写服务器的账号可在写信设置中配置独立的 SMTP 服务。
-
-## 阅读与搜索
-
-首次同步先取每个文件夹最新 200 封的邮件头，再分批补齐正文和历史。支持的服务器会使用 IMAP IDLE 即时检查收件箱；不支持或连接中断时自动回退到每 3 分钟检查，并在恢复网络或睡眠唤醒后补收。主窗口关闭时仍会收信，完全退出应用后停止。已缓存的内容可离线阅读和搜索。每个正文部分先取最多 512 KiB，打开长邮件时尝试下载全文。附件按需下载，邮件内嵌的图片会在阅读时获取。远程图片默认显示；可在设置（⌘,）中改为默认阻止，阻止时点击“显示图片”只对当前邮件生效。邮件中的脚本始终不运行。
-
-邮件列表支持本机置顶：邮件行图钉、右键菜单或 ⇧⌘P 均可切换，列表顶部的置顶区可折叠。置顶不会移动邮件、改变已读状态或同步服务器标记，搜索和账号范围仍生效。设置（⌘,）的“通用”页可分别控制 Dock 未读数和新邮件系统通知；Dock 与系统通知默认开启，首次启动时 macOS 会询问一次是否允许通知。通知只显示账号和新邮件数量，不包含邮件内容；添加账号与补齐历史不会触发提醒。
-
-用空格分隔多个词可查找同时包含它们的邮件。三个字符以上支持子串匹配，两个汉字也能搜正文。单字、两位数字等短词只查发件人、收件人和主题。按当前视图搜索，最多处理前八个关键词，搜索框下方标明搜索范围。
-
-搜索框旁的筛选按钮可按账号（在“全部收件箱”中，包括存档）、日期、未读、有附件缩小范围，可与关键词组合。生效的条件显示在列表上方，可逐个移除；“全部标为已读”也只作用于筛选后的邮件。退出应用后不保留筛选。
-
-| 按键 | 操作 |
-| --- | --- |
-| J / ↓、K / ↑ | 列表中下一封、上一封 |
-| U | 切换已读和未读，离线操作在恢复同步后重试 |
-| ⌘F、/ | 聚焦搜索框，输入框中的 / 正常输入 |
-| Esc | 清空搜索并回到列表 |
-| ⌘R | 立即收取所有账号 |
-| ⇧⌘A | 全部标为已读（当前视图，含搜索结果；需确认） |
-| ⇧⌘J | 标为垃圾邮件 / 不是垃圾邮件 |
-| ⌘, | 设置 |
-| ⇧⌘N | 添加账号 |
-
-打开未读邮件会同步已读状态。右击账号或文件夹可立即收信或删除本机账号。删除需要确认，会清除本机记录、缓存和凭据，保留服务器邮件。本地占用与清理缓存在设置的“存储”页。磁盘可用空间低于 500 MiB 时暂停同步，恢复后自动重试。
-
-## 主要与其它
-
-收件箱上方可切换“主要 / 其它”。“其它”包含服务器垃圾箱里的邮件，以及你标为垃圾的发件人发来的邮件；新账号先同步收件箱和已发送，再在后台同步垃圾箱（只保留最新 200 封）。
-
-“标为垃圾邮件”会把邮件移到服务器垃圾箱，并把发件人加入名单，此后他的邮件进入“其它”；“不是垃圾邮件”把邮件移回收件箱并移出名单。离线时先在本机分拣，恢复联网后补做服务器上的移动。名单可在设置的“垃圾发件人”页管理。
-
-“全部标为已读”立即在本机生效，后台按批写回服务器；写回失败的部分会在下次同步补写，期间不会被改回未读。
-
-## AI 访问（MCP）
-
-inlook 可以让你在本机的 AI 客户端（Claude、Claude Code、Cursor 等支持 MCP 的应用）里查邮件、总结、起草回复，并把垃圾和营销邮件移进垃圾箱。默认关闭。
-
-1. 打开“设置 → AI 访问”，打开“允许 AI 访问邮件”，勾选要开放的账号。读取默认开启；“起草邮件”和“移入垃圾箱”需要单独打开。
-2. 把页面上的接入方式复制到 AI 客户端：大多数桌面客户端用那段 `mcpServers` JSON，Claude Code 在终端运行页面给出的 `claude mcp add` 命令。路径指向 `inlook.app/Contents/MacOS/inlook-mcp`；从“应用程序”以外的位置运行时，重新构建或移动 inlook 后要重新复制。
-   各客户端的具体配置、工具与错误码说明、排错步骤见 [docs/mcp-setup.md](docs/mcp-setup.md)（英文，便于 AI 直接阅读并帮你配置）。
-3. 在 AI 客户端里直接提问，例如“总结我今天的邮件”或“把本周的营销邮件清理到垃圾箱”。客户端也会列出 inlook 提供的“总结邮件”“清理垃圾邮件”两个提示模板。
-
-**AI 能做**：列出开放的账号，按关键词、发件人、日期、文件夹（含垃圾箱）、主要/其它、未读、置顶查找邮件，读取纯文本正文和附件名；把草稿存进 inlook；把收件箱邮件移入服务器垃圾箱并记住发件人（与“标为垃圾邮件”相同，每封附类别和理由）。
-
-**AI 不能做**：发送、删除邮件，改已读状态，撤销记录，读取未开放的账号或你自己写的草稿，拿到任何密码或授权。AI 读取不会把邮件标为已读，也不会加载远程图片。
-
-**批量移动先确认**：AI 一次移动两封以上，或 60 秒内接着再移动时，inlook 先列出影响的账号、邮件、发件人规则和会被一起归类的其它来信，你可以去掉个别邮件，确认后才移动。可在“设置 → AI 访问”关闭“一次移动多封前先让我确认”。未处理的请求在退出应用后作废。
-
-**撤销与记录**：侧边栏“AI 操作”按批次列出 AI 移动和起草的邮件，可逐封或整批撤销，并选择是否同时移除发件人规则。你打开 AI 起草的草稿后，AI 就不能再改它；草稿列表里 AI 草稿带“AI”标签。“最近访问”显示哪个客户端何时读取了多少封。记录保留 90 天，也可在设置页清除（不影响邮件和规则）。
-
-**数据去向**：inlook 只在本机通过 `<数据目录>/mcp.sock`（仅当前用户可连接）提供服务，自己不上传任何邮件；但 AI 客户端会把它读到的邮件内容发给它的模型服务商，这一点取决于你选择的客户端。inlook 没在运行时，AI 客户端会在后台启动它。
-
-## 导入历史邮件存档
-
-不能再登录的旧邮箱（例如学校账号），只要邮件还在某台 Mac 的 Outlook 或其他邮件应用里，就可以导出后导入 inlook，作为只在本机、只读的**存档**继续阅读和搜索。
-
-1. **导出**
-   - **旧版 Outlook for Mac**：文件 → 导出，选“邮件”，得到一个 `.olm` 文件，包含整个邮箱和文件夹结构。
-   - **新版 Outlook for Mac**：不能导出 `.olm`。可以在 Outlook 里切回旧版再导出；或者选中邮件拖到访达，得到一批 `.eml` 文件。
-   - **Apple 邮件、Thunderbird 等**：导出邮箱得到 `.mbox`（Apple 邮件导出的是一个 `.mbox` 文件夹，直接选它即可）。
-   - Windows Outlook 的 `.pst` 暂不支持。
-2. **导入**：“文件 → 导入邮件存档…”（⇧⌘I）、“设置 → 存储”里的“导入邮件存档…”，或者直接把文件或文件夹拖进侧边栏。确认页会列出识别到的邮箱、文件夹、邮件数和预计占用空间；`.olm` 里有多个邮箱时可以分别建存档或合并成一个。
-3. **导入过程**：在后台进行，可以照常用 inlook；侧边栏显示进度，可以取消。取消、强制退出或磁盘满了都不会丢失已导入的邮件，之后选“继续导入”接着来。同一文件导入多次、或两份导出有重叠，都不会产生重复邮件。读不了的单封邮件会列进“上次导入结果”的失败清单，可以另存原始内容。
-
-**存档能做**：按原来的文件夹浏览；搜索（在存档里搜，或在“全部收件箱”里搜时一并显示，带“存档 · 名称”标签）；阅读、查看和保存附件；置顶、标为已读或未读（只改本机）；用你的日常账号回复或转发。原邮件日期缺失或明显不对时标“日期不确定”。
-
-**存档不能做**：连接服务器、收信、发信，移动邮件或标为垃圾邮件。存档不计入未读数和 Dock 角标，也不会发通知。
-
-**AI 访问**：存档默认不给 AI 看；在“设置 → AI 访问”里勾选后，AI 可以读取和搜索，但不能用存档发信或移动其中的邮件。
-
-**改名与删除**：右键侧边栏里的存档。删除只删 inlook 里的这份副本和它占用的空间，你的原始导出文件不受影响。存档占用的空间列在“设置 → 存储”，清理缓存不会删除存档。
-
-## 数据与演示
-
-- 邮件数据库位于 `~/Library/Application Support/MyMail/mail.sqlite`。正文经过压缩，数据库本身未单独加密。存档的原始邮件以压缩文件保存在同一目录的 `archives/` 下。
-- 附件和内嵌图片缓存在 `~/Library/Caches/MyMail/attachments/`。缓存超过 500 MiB 时优先清理最久未用的文件，保留本次打开的文件。
-- 密码和授权码保存在 macOS 钥匙串的 `MyMail.IMAP` 服务下。
-- 设置 `MYMAIL_DATA_DIR` 会切换数据库和缓存目录。演示账号没有真实密码，侧边栏会提示缺少钥匙串凭据。
-
-以下命令在空目录生成虚构邮件，并启动独立实例。演示数据只包含附件描述，实际下载需要连接邮箱。
-
-```sh
-demo="$(mktemp -d)"
-MYMAIL_SEED_DIR="$demo" MYMAIL_SEED_DEBUG=1 swift test --filter seedDemoData
-open -n -F --env "MYMAIL_DATA_DIR=$demo" build/inlook.app
+```bash
+INLOOK_LANGUAGE=zh-Hans swift test
 ```
 
-[验收记录](specs/001-mail-reader/checklists/acceptance.md) · [性能记录](specs/001-mail-reader/checklists/performance.md) · [隐私检查](specs/001-mail-reader/checklists/privacy.md)
+To enable browser sign-in, copy the `.env.example` files in `Config/` to `.env` files and add your own client IDs. Git ignores the `.env` files.
 
-## 许可协议
+## Current limitations
 
-本项目采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)：条款与 MIT 类似，但不授权 Anthropic, PBC 及其关联方使用。它限制了特定对象，因此属于“源码可用”，不是 OSI 定义的开源协议。
+- The app is not notarized, and it does not update itself.
+- Composing is plain text only.
+- Only the inbox, sent and junk folders sync. Other folders and Gmail labels are not shown.
+- There is no archive or delete action for server mail, and no calendar or contacts.
+- Drafts stay on your Mac and do not sync.
+- Google and Microsoft browser sign-in are covered by automated tests, but full testing with live accounts is not finished.
 
-`.specify/` 和 `.claude/skills/speckit-*` 来自 [GitHub Spec Kit](https://github.com/github/spec-kit)，仍按其 [MIT 协议](.specify/LICENSE) 授权。
+## FAQ
+
+### Is inlook free?
+
+Yes. The app and its source code are free under the [MITNC-1.0 license](#license).
+
+### Is inlook an Outlook alternative for Mac?
+
+It can be if you want a native three-pane client for IMAP mail. It is not a full replacement: it has no calendar, contacts or Exchange protocol support, and the downloadable app cannot sign in to Outlook.com or Microsoft 365.
+
+### Does inlook work with Gmail?
+
+Yes, with a Google app password. Google browser sign-in works only in builds that include your own OAuth client ID.
+
+### Can Claude, Cursor or another AI assistant read my email through inlook?
+
+Only if you turn on AI Access and select accounts. The assistant can then search and read those accounts. Drafting and moving mail to Junk are separate permissions that are off by default.
+
+### Can AI send email from inlook?
+
+No. AI can save a draft, but only you can send it.
+
+### Does inlook store my email in the cloud?
+
+No. inlook keeps its copy on your Mac and connects directly to your mail provider.
+
+### Can I open an OLM file without Outlook?
+
+Yes. inlook can import `.olm` files exported by legacy Outlook for Mac, then browse and search them offline.
+
+### Does inlook run on Windows, Linux or iPhone?
+
+No. inlook supports macOS 15 and later only.
+
+## Documentation
+
+- [User guide](docs/user-guide.zh-CN.md) (Chinese)
+- [MCP setup guide](docs/mcp-setup.md)
+- [Roadmap](specs/roadmap.md) and [feature specifications](specs/) (Chinese)
+
+Found a bug? [Open an issue](https://github.com/Edwardd02/inlook/issues), and remove private mail content from any screenshots or logs first.
+
+## License
+
+inlook is available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Its terms are similar to MIT, but it grants no rights to Anthropic, PBC or its affiliates. Because of that restriction, inlook is source-available rather than open source as defined by the OSI.
+
+Files in `.specify/` and `.claude/skills/speckit-*` come from [GitHub Spec Kit](https://github.com/github/spec-kit) and remain under its [MIT license](.specify/LICENSE).
+
+inlook is an independent project. It is not affiliated with or endorsed by Microsoft, Google, Apple or Anthropic. Outlook, Gmail and other product names belong to their owners.
