@@ -66,6 +66,8 @@ public struct MessagePage: Sendable {
     public var hasMore: Bool
     public var searchNote: String?
     public var pinnedCount: Int = 0
+    /// The local database could not be read; `items` being empty then says nothing (spec 010 FR-1005).
+    public var failed = false
 }
 
 public struct AttachmentInfo: Identifiable, Hashable, Sendable {
@@ -255,6 +257,8 @@ public actor MailService {
     var configuringSMTP = Set<String>()
     var submitting = Set<UUID>()
     var retiredDrafts = Set<UUID>()
+    /// Discarded drafts the user can still bring back (spec 010 data-model.md DiscardedDraft).
+    var discarded: [UUID: HeldDraft] = [:]
     var removingAccounts = Set<String>()
     var pollTask: Task<Void, Never>?
     private var writeBack: Task<Void, Never>?
@@ -268,6 +272,8 @@ public actor MailService {
         let store = try MailStore(directory: directory)
         self.store = store
         Task { await store.buildAddressIndex() }
+        // Undo lasts for one run; whatever the last run still held is gone for good (spec 010 FR-1010).
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("Discarded", isDirectory: true))
         env = environment
         let (stream, continuation) = AsyncStream.makeStream(of: MailEvent.self, bufferingPolicy: .bufferingNewest(1000))
         events = stream
@@ -465,11 +471,13 @@ public actor MailService {
 
     // MARK: List
 
-    public func messages(in scope: Scope, matching query: String, page: PageRequest, excludingPinned: Bool = false) async -> MessagePage {
-        guard var result = try? await store.page(scope: scope, query: query, offset: page.offset, limit: page.limit, excludingPinned: excludingPinned) else {
-            return MessagePage(items: [], hasMore: false, searchNote: nil)
+    public func messages(in scope: Scope, matching query: String, page: PageRequest, excludingPinned: Bool = false,
+                         filter: MailFilter = MailFilter(), keeping: Int64? = nil) async -> MessagePage {
+        guard var result = try? await store.page(scope: scope, query: query, offset: page.offset, limit: page.limit,
+                                                 excludingPinned: excludingPinned, filter: filter, keeping: keeping) else {
+            return MessagePage(items: [], hasMore: false, searchNote: nil, failed: true)
         }
-        if !SearchIndex.terms(query).isEmpty, await historyIncomplete(in: scope) {
+        if !SearchIndex.terms(query).isEmpty || !filter.isEmpty, await historyIncomplete(in: scope) {
             result.searchNote = [result.searchNote, SearchIndex.incompleteNote].compactMap { $0 }.joined(separator: "；")
         }
         return result
@@ -496,15 +504,15 @@ public actor MailService {
 
     // MARK: Mark all read (User Story 1, 002)
 
-    public func unreadIDs(in scope: Scope, matching query: String) async -> [Int64] {
-        (try? await store.unreadIDs(scope: scope, query: query)) ?? []
+    public func unreadIDs(in scope: Scope, matching query: String, filter: MailFilter = MailFilter()) async -> [Int64] {
+        (try? await store.unreadIDs(scope: scope, query: query, filter: filter)) ?? []
     }
 
     /// Marks every unread message in the view read: locally at once, on the server in the background in
     /// batches; anything not written back is retried by the next sync (FR-101～FR-103). Returns the count.
     @discardableResult
-    public func markAllRead(in scope: Scope, matching query: String) async -> Int {
-        let ids = await unreadIDs(in: scope, matching: query)
+    public func markAllRead(in scope: Scope, matching query: String, filter: MailFilter = MailFilter()) async -> Int {
+        let ids = await unreadIDs(in: scope, matching: query, filter: filter)
         guard !ids.isEmpty else { return 0 }
         do { try await store.queueSeen(messageIDs: ids, seen: true) } catch { return 0 }
         for a in await accounts() { emit(.messagesChanged(a.id)) }
@@ -760,6 +768,7 @@ public actor MailService {
         await engine.forget(id)
         do {
             let removed = try await store.deleteAccountAndDrafts(id)
+            purgeDiscarded(discarded.filter { $0.value.draft.accountID == id }.map(\.key))
             for draftID in removed { retireDraft(draftID) }
         } catch {
             await engine.restoreAfterRemovalFailure(id, error: MailError.from(error, host: ""))

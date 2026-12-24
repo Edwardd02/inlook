@@ -592,15 +592,21 @@ public actor MailStore {
     }
 
     /// Searching 全部收件箱 also searches every archive (spec 009 research R909); browsing it does not.
-    static func scopeCondition(_ scope: Scope, query: String) -> (sql: String, args: [SQLValue]) {
-        let c = scopeCondition(scope)
-        guard case .allInboxes = scope, !SearchIndex.terms(query).isEmpty else { return c }
-        return ("((\(c.sql)) OR f.role = 'archive')", c.args)
+    /// Choosing an account in the filter widens it too, so an archive can be picked there (spec 010 FR-1013).
+    static func scopeCondition(_ scope: Scope, query: String, filter: MailFilter = MailFilter(),
+                               keeping: Int64? = nil) -> (sql: String, args: [SQLValue]) {
+        var c = scopeCondition(scope)
+        if case .allInboxes = scope, !SearchIndex.terms(query).isEmpty || filter.accountID != nil {
+            c.sql = "((\(c.sql)) OR f.role = 'archive')"
+        }
+        let extra = filter.condition(keeping: keeping)
+        return (c.sql + extra.sql, c.args + extra.args)
     }
 
     /// One page of messages in a scope, newest first, filtered by the search query (FR-026～FR-030, FR-105).
-    public func page(scope: Scope, query: String, offset: Int, limit: Int, excludingPinned: Bool = false) throws -> MessagePage {
-        let c = Self.scopeCondition(scope, query: query)
+    public func page(scope: Scope, query: String, offset: Int, limit: Int, excludingPinned: Bool = false,
+                     filter: MailFilter = MailFilter(), keeping: Int64? = nil) throws -> MessagePage {
+        let c = Self.scopeCondition(scope, query: query, filter: filter, keeping: keeping)
         let pinnedQuery = SearchIndex.pageQuery(columns: Self.summaryColumns + ", (SELECT created_at FROM mail_pin WHERE message_id=m.id)",
             scope: c.sql + " AND m.id IN (SELECT message_id FROM mail_pin)", scopeArgs: c.args,
             query: query, offset: 0, limit: Int(Int32.max))
@@ -626,8 +632,8 @@ public actor MailStore {
     }
 
     /// Ids of every unread message in the scope and search (FR-101), for “全部标为已读”.
-    public func unreadIDs(scope: Scope, query: String) throws -> [Int64] {
-        let c = Self.scopeCondition(scope, query: query)
+    public func unreadIDs(scope: Scope, query: String, filter: MailFilter = MailFilter()) throws -> [Int64] {
+        let c = Self.scopeCondition(scope, query: query, filter: filter)
         let q = SearchIndex.pageQuery(columns: "m.id", scope: c.sql + " AND m.seen = 0", scopeArgs: c.args,
                                       query: query, offset: 0, limit: Int(Int32.max))
         var ids: [Int64] = []

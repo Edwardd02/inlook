@@ -89,10 +89,36 @@ extension AppModel {
         Task {
             if let editor = editors[id] { await editor.discard(); return }
             do {
-                try await service.discardDraft(id: id)
+                didDiscard(try await service.discardDraft(id: id))
                 await loadDrafts()
             } catch { composeNotice = L10n.tr("无法丢弃草稿，请稍后重试") }
         }
+    }
+
+    /// Offers undo for as long as the notice stays (spec 010 FR-1009).
+    func didDiscard(_ draft: DiscardedDraft?) {
+        if let draft { discardedDrafts.append(draft) }
+    }
+
+    func undoDiscard() {
+        guard let service, let last = discardedDrafts.popLast() else { return }
+        Task {
+            do {
+                try await service.restoreDraft(id: last.id)
+                await loadDrafts()
+            } catch ComposeError.saveFailed {
+                discardedDrafts.append(last)
+                composeNotice = L10n.tr("草稿未能恢复，请检查磁盘空间后再点撤销。")
+            } catch {
+                composeNotice = L10n.tr("无法恢复草稿：原来的账号已移除。")
+            }
+        }
+    }
+
+    func dismissDiscarded() {
+        let ids = discardedDrafts.map(\.id)
+        discardedDrafts = []
+        Task { await service?.purgeDiscarded(ids) }
     }
 
     func leaveReply() {

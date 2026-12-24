@@ -133,6 +133,11 @@ Rules an agent must follow:
 - `move_to_junk` result per item: `moved`; `pending` (server unreachable, finishes later); `sender_rule_only` (account
   has no Junk folder: sender remembered, mail filed under Other); `skipped` with `reason` = `pinned` | `not_in_inbox` |
   `not_found` | `in_progress` | `archive`. Pinned mail is never moved.
+- Moving **2 or more messages** at once, or again within 60 seconds of the last move, waits for the user by default.
+  Items then return `awaiting_confirmation` with top-level `"awaiting_confirmation": true` and `"batch": null`: **nothing
+  has moved yet**. Tell the user to review and confirm under **AI Activity** in inlook; do not resend the same items and
+  do not report them as moved. The user may approve only some. They can turn this off in Settings → AI Access
+  ("Ask me before moving several messages").
 
 ### Archive accounts
 

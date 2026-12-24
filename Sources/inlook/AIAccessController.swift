@@ -11,6 +11,9 @@ final class AIAccessController {
     var recent: [AIRecentAccess] = []
     var activity: [AIActivityBatch] = []
     var newActivity = 0
+    /// Requests to move several messages, waiting for the user (spec 010 FR-1017).
+    var proposals: [AIJunkProposal] = []
+    private(set) var confirmsBatches = true
     var draftClients: [UUID: String] = [:]
     /// Why the socket could not be opened (for example, another copy of inlook already uses it).
     var listenError: String?
@@ -18,6 +21,7 @@ final class AIAccessController {
     var undoing = Set<Int64>()
     var undoFailures: [Int64: String] = [:]
 
+    private var announced: Int64 = 0
     private var service: MailService?
     private var aiService: AIService?
     private var server: MCPSocketServer?
@@ -60,6 +64,14 @@ final class AIAccessController {
         activity = await service.aiActivity()
         newActivity = await service.aiNewActivityCount()
         draftClients = await service.aiDraftClients()
+        confirmsBatches = service.aiConfirmsBatches
+        let known = proposals.map(\.id).min() ?? 0
+        proposals = await aiService?.junkProposals() ?? []
+        // A new request: one Dock hint, no window and no focus change.
+        if let newest = proposals.map(\.id).min(), newest < known, newest < announced {
+            announced = newest
+            if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+        }
     }
 
     // MARK: Settings (contracts/ui.md「AI 访问」页)
@@ -106,6 +118,37 @@ final class AIAccessController {
             await service.markAIActivityViewed()
             await reload()
         }
+    }
+
+    // MARK: Requests waiting for the user (spec 010 contracts/ui.md AI)
+
+    func setConfirmsBatches(_ on: Bool) {
+        service?.setAIConfirmsBatches(on)
+        confirmsBatches = on
+    }
+
+    /// Moves the chosen messages; returns the recorded batch.
+    func approve(_ id: Int64, messages: Set<Int64>) async -> Int64? {
+        guard let aiService else { return nil }
+        error = nil
+        do {
+            let result = try await aiService.approveJunk(id, messages: messages)
+            await reload()
+            markViewed() // the user just did this; it is not news
+            if result.skipped > 0 { error = L10n.tr("有 \(result.skipped) 封没有移动：等待期间已置顶、移走或不再开放给 AI。") }
+            return result.batch
+        } catch let failure as AIToolFailure {
+            error = L10n.tr("没有移动任何邮件：\(failure.message)")
+        } catch {
+            self.error = L10n.tr("没有移动任何邮件，请稍后重试。")
+        }
+        await reload()
+        return nil
+    }
+
+    func decline(_ id: Int64) {
+        error = nil
+        Task { await aiService?.declineJunk(id); await reload() }
     }
 
     // MARK: Undo (contracts/ui.md AI 操作记录)

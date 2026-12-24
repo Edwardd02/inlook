@@ -44,7 +44,8 @@ struct ComposeView: View {
     private var showBCC: Bool { expanded || focus == .bcc || !editor.draft.bcc.isEmpty }
     private var incompleteForward: Bool { editor.draft.incompleteBody && editor.draft.kind == .forward }
     private var canSend: Bool { model.account(editor.draft.accountID)?.canSend == true }
-    private var rowHeight: CGFloat { inline ? 27 : 35 }
+    private var rowHeight: CGFloat { inline ? 30 : 36 }
+    private static let headerFields: [ComposeField] = [.from, .to, .cc, .bcc, .subject]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,7 +54,8 @@ struct ComposeView: View {
                 let rows = 3 + (showCC ? 1 : 0) + (showBCC ? 1 : 0)
                 VStack(spacing: 0) {
                     headers
-                        .frame(height: min(CGFloat(rows) * rowHeight, max(rowHeight, space.size.height - 64)))
+                        .frame(height: min(CGFloat(rows) * rowHeight, max(rowHeight, space.size.height - 65)))
+                    Rectangle().fill(Color.primary.opacity(0.2)).frame(height: 1)
                     TextEditor(text: $editor.draft.body, selection: $selection)
                         .font(.body)
                         .scrollContentBackground(.hidden)
@@ -168,6 +170,7 @@ struct ComposeView: View {
                         TextField(L10n.tr("主题"), text: $editor.draft.subject, prompt: Text(""))
                             .focused($focus, equals: .subject)
                             .onSubmit { focus = .body }
+                            .modifier(FieldBox(focused: focus == .subject, invalid: isInvalid(.subject)))
                     }
                 }
                 .textFieldStyle(.plain)
@@ -181,16 +184,24 @@ struct ComposeView: View {
 
     private func row<Content: View>(_ field: ComposeField, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 8) {
-            Text(field.title)
-                .foregroundStyle(editor.invalidField.map(field.matches) == true ? Color.red : .secondary)
-                .frame(width: 44, alignment: .leading)
+            // As wide as the widest label in the current language, so none wraps and all inputs line up (FR-1001).
+            ZStack(alignment: .trailing) {
+                ForEach(Self.headerFields, id: \.self) { Text($0.title).fontWeight(.semibold).hidden() }
+                Text(field.title)
+                    .fontWeight(focus == field ? .semibold : .regular)
+                    .foregroundStyle(isInvalid(field) ? Color.red : focus == field ? Color.accentColor : ListStyle.secondary)
+            }
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityHidden(true)
             content()
         }
         .frame(height: rowHeight)
-        .overlay(alignment: .bottom) { Divider() }
         .padding(.horizontal, 14)
         .id(field)
     }
+
+    private func isInvalid(_ field: ComposeField) -> Bool { editor.invalidField.map(field.matches) == true }
 
     private func address(_ field: ComposeField, _ text: Binding<String>) -> some View {
         let missing = field == .to && editor.draft.missingReplyAddress
@@ -199,6 +210,7 @@ struct ComposeView: View {
             await model.service?.addressSuggestions(query, accountID: editor.draft.accountID) ?? []
         }
         .focused($focus, equals: field)
+        .modifier(FieldBox(focused: focus == field, invalid: isInvalid(field)))
         .help(L10n.tr("输入姓名或邮箱查找，多个地址用逗号分隔"))
     }
 
@@ -243,6 +255,21 @@ struct ComposeView: View {
         return nil
     }
 
+    /// Why 发送 is off, or whether the text is safe (FR-1003, FR-1004).
+    private var status: String {
+        if !editor.draft.hasRecipients { return L10n.tr("填写收件人后才能发送") + " · " + saveText }
+        return saveText
+    }
+
+    private var saveText: String {
+        switch editor.saveState {
+        case .untouched: return L10n.tr("输入后自动保存到本机")
+        case .saving: return L10n.tr("正在保存…")
+        case .saved(let date): return L10n.tr("已保存到本机 \(date.formatted(date: .omitted, time: .shortened))")
+        case .failed: return L10n.tr("未保存")
+        }
+    }
+
     private var footer: some View {
         HStack(spacing: 10) {
             Button { choosingFiles = true } label: {
@@ -251,22 +278,58 @@ struct ComposeView: View {
             .buttonStyle(.borderless)
             .labelStyle(.iconOnly)
             .help(L10n.tr("添加附件"))
-            if let notice {
-                Text(notice)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                    .help(notice)
+            Button { Task { await editor.discard() } } label: {
+                Label(L10n.tr("丢弃草稿"), systemImage: "trash")
             }
+            .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
+            .help(L10n.tr("丢弃草稿（可在主窗口撤销）"))
+            // A standing problem must not hide whether the text is safe.
+            VStack(alignment: .leading, spacing: 1) {
+                if let notice {
+                    Text(notice)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .help(notice)
+                }
+                Text(notice == nil ? status : saveText)
+                    .font(notice == nil ? .callout : .system(size: 11))
+                    .foregroundStyle(ListStyle.secondary)
+                    .lineLimit(notice == nil ? 2 : 1)
+                    .help(status)
+            }
+            .padding(.vertical, 4)
             Spacer(minLength: 0)
             if editor.sending { ProgressView().controlSize(.small) }
             Button(editor.sending ? L10n.tr("发送中…") : L10n.tr("发送")) { editor.send() }
                 .buttonStyle(.borderedProminent)
                 .fixedSize()
-                .disabled(!canSend || incompleteForward)
+                .disabled(!canSend || incompleteForward || !editor.draft.hasRecipients)
+                .help(editor.draft.hasRecipients ? L10n.tr("发送") : L10n.tr("填写收件人后才能发送"))
         }
         .padding(.horizontal, 14)
-        .frame(height: inline ? 44 : 52)
+        .frame(minHeight: inline ? 44 : 52)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A visible edge around an input, stronger where the user is typing (FR-1002).
+private struct FieldBox: ViewModifier {
+    let focused: Bool
+    let invalid: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 5))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(invalid ? Color.red : focused ? Color.accentColor : Color.primary.opacity(0.25),
+                                  lineWidth: focused || invalid ? 1.5 : 1)
+                    .allowsHitTesting(false)
+            }
     }
 }
 

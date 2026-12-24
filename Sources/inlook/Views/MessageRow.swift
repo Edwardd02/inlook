@@ -13,6 +13,12 @@ enum ListDate {
     }
 }
 
+/// Secondary text in lists. The system's `.secondary` is below 4.5:1 on some backgrounds; this stays above it in light
+/// and dark, and turns white with `.primary` in a selected row (spec 010 FR-1011).
+enum ListStyle {
+    static let secondary = Color.primary.opacity(0.72)
+}
+
 struct MessageRow: View {
     let message: MessageSummary
     var accountLabel: String?
@@ -33,10 +39,11 @@ struct MessageRow: View {
             Circle()
                 .fill(message.seen ? Color.clear : Color.accentColor)
                 .frame(width: 8, height: 8)
-                .padding(.top, 5)
-            VStack(alignment: .leading, spacing: 2) {
+                .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(who)
+                        .font(.system(size: 14))
                         .fontWeight(message.seen ? .regular : .semibold)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -50,25 +57,29 @@ struct MessageRow: View {
                         .accessibilityLabel(message.pinnedAt == nil ? L10n.tr("置顶") : L10n.tr("取消置顶"))
                     }
                     if message.hasAttachments {
-                        Image(systemName: "paperclip").foregroundStyle(.secondary).imageScale(.small)
+                        Image(systemName: "paperclip").font(.system(size: 12)).foregroundStyle(ListStyle.secondary)
                     }
-                    Text(ListDate.format(message.date)).font(.caption).foregroundStyle(.secondary)
+                    Text(ListDate.format(message.date)).font(.system(size: 12)).foregroundStyle(ListStyle.secondary).fixedSize()
                 }
                 Text(message.subject.isEmpty ? L10n.tr("（无主题）") : message.subject)
-                    .font(.callout)
+                    .font(.system(size: 13, weight: message.seen ? .regular : .medium))
                     .lineLimit(1)
                 if !message.snippet.isEmpty {
                     Text(message.snippet)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ListStyle.secondary)
                         .lineLimit(2)
                 }
                 if let accountLabel {
-                    Text(accountLabel).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                    Text(accountLabel).font(.system(size: 12)).foregroundStyle(ListStyle.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+                        .help(accountLabel)
                 }
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 5)
         .onHover { hovering = $0 }
     }
 }

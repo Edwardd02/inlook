@@ -56,5 +56,29 @@ struct SearchPerformanceTests {
             print("查询「\(query)」 p95 = \(p95)")
             #expect(p95 < .milliseconds(300), "「\(query)」p95 = \(p95)")
         }
+
+        // Spec 010 SC-1004. Every message is read and has no attachment, so those two scan everything: the worst case.
+        var early = MailFilter()
+        early.setDays(from: base, through: base.addingTimeInterval(3 * 86_400))
+        var unreadEarly = early
+        unreadEarly.unreadOnly = true
+        for (name, filter, query, found) in [
+            ("日期", early, "", true), ("日期+关键词", early, "报销单", true), ("日期+短词", early, "42", true),
+            ("账号", MailFilter(accountID: account.id), "", true), ("未读", MailFilter(unreadOnly: true), "", false),
+            ("附件", MailFilter(attachmentsOnly: true), "", false), ("附件+关键词", MailFilter(attachmentsOnly: true), "发票", false),
+            ("日期+未读", unreadEarly, "invoice", false),
+        ] {
+            var samples: [Duration] = []
+            for _ in 0..<20 {
+                let t0 = ContinuousClock.now
+                let page = try await store.page(scope: .allInboxes, query: query, offset: 0, limit: 200, filter: filter)
+                samples.append(ContinuousClock.now - t0)
+                #expect(page.items.isEmpty != found, "筛选「\(name)」")
+            }
+            samples.sort()
+            let p95 = samples[Int(Double(samples.count - 1) * 0.95)]
+            print("筛选「\(name)」 p95 = \(p95)")
+            #expect(p95 < .milliseconds(300), "筛选「\(name)」p95 = \(p95)")
+        }
     }
 }

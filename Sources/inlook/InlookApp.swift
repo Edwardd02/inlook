@@ -122,6 +122,7 @@ struct ContentView: View {
                 else if model.sidebarSelection == .aiActivity { AIActivityListView() }
                 else { MessageListView() }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { NoticeBars() }
             .navigationSplitViewColumnWidth(min: 280, ideal: columns.list)
         } detail: {
             Group {

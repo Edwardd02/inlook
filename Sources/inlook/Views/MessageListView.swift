@@ -11,39 +11,11 @@ struct MessageListView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            if model.showsCategoryPicker {
-                Picker(L10n.tr("分类"), selection: $model.category) {
-                    Text(label(L10n.tr("主要"), model.unreadCount(for: .primary))).tag(MailCategory.primary)
-                    Text(label(L10n.tr("其它"), model.unreadCount(for: .other))).tag(MailCategory.other)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 10)
-                .padding(.top, 10)
-                .help(L10n.tr("“其它”包含垃圾箱中的邮件，以及你标为垃圾的发件人发来的邮件"))
-            }
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(L10n.tr("搜索发件人、主题、正文"), text: $model.searchText)
-                    .textFieldStyle(.plain)
-                    .focused($focus, equals: .search)
-                    .onExitCommand { clearSearch() }
-                    .onSubmit { focus = .list }
-                if !model.searchText.isEmpty {
-                    Button { clearSearch() } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.tr("清空搜索（Esc）"))
-                }
-            }
-            .padding(8)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            .padding(10)
+            ListHeader { searchField }
             Divider()
             ScrollViewReader { proxy in
                 messageList
-                    .onChange(of: model.displayedQuery) {
+                    .onChange(of: model.displayedKey) {
                         if let first = model.messages.first { proxy.scrollTo(first.id, anchor: .top) }
                     }
                     .focused($focus, equals: .list)
@@ -75,6 +47,27 @@ struct MessageListView: View {
         .navigationTitle(title)
     }
 
+    private var searchField: some View {
+        @Bindable var model = model
+        return HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(ListStyle.secondary)
+            TextField(L10n.tr("搜索发件人、主题、正文"), text: $model.searchText)
+                .textFieldStyle(.plain)
+                .focused($focus, equals: .search)
+                .onExitCommand { clearSearch() }
+                .onSubmit { focus = .list }
+            if !model.searchText.isEmpty {
+                Button { clearSearch() } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(ListStyle.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.tr("清空搜索（Esc）"))
+            }
+        }
+        .padding(8)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private func clearSearch() {
         model.searchText = ""
         focus = .list
@@ -101,31 +94,53 @@ struct MessageListView: View {
         }
         .listStyle(.inset)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let note = model.searchNote, !model.searchText.isEmpty {
+            if let note = model.searchNote, model.isSearching || model.filter.isActive {
                 Label(note, systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ListStyle.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(.bar)
             }
         }
-        .overlay {
-            if model.messages.isEmpty && model.pinnedCount == 0 {
-                if model.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    ContentUnavailableView(emptyTitle, systemImage: "tray")
-                } else {
-                    ContentUnavailableView(L10n.tr("没有找到包含“\(model.searchText)”的邮件"), systemImage: "magnifyingglass")
-                }
-            }
-        }
+        .overlay { placeholder }
         .onChange(of: model.searchText) {
             model.selectedMessageID = nil
             model.reload(debounce: .milliseconds(80))
         }
         .onChange(of: model.selectedMessageID) {
             if let id = model.selectedMessageID { model.opened(id) }
+        }
+    }
+
+    /// Loading, empty and failed are three different things (spec 010 FR-1005).
+    @ViewBuilder private var placeholder: some View {
+        switch model.listPhase {
+        case .content: EmptyView()
+        case .loading: LoadingNotice()
+        case .failed:
+            ContentUnavailableView {
+                Label(L10n.tr("无法读取本机邮件"), systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(L10n.tr("邮件仍在本机，请检查磁盘空间后重试。"))
+            } actions: {
+                Button(L10n.tr("重试")) { model.reload() }
+            }
+        case .empty:
+            if model.filter.isActive {
+                ContentUnavailableView {
+                    Label(L10n.tr("没有符合条件的邮件"), systemImage: "line.3.horizontal.decrease.circle")
+                } actions: {
+                    Button(L10n.tr("清除筛选")) { model.filter = ListFilter() }
+                }
+            } else if model.isSearching {
+                ContentUnavailableView(L10n.tr("没有找到包含“\(model.searchText)”的邮件"), systemImage: "magnifyingglass")
+            } else if model.receivingFirstMail {
+                ContentUnavailableView(L10n.tr("正在收信…"), systemImage: "tray.and.arrow.down")
+            } else {
+                ContentUnavailableView(emptyTitle, systemImage: "tray")
+            }
         }
     }
 
@@ -141,10 +156,6 @@ struct MessageListView: View {
                     Button(model.category == .other || message.folderRole == .junk ? L10n.tr("不是垃圾邮件") : L10n.tr("标为垃圾邮件")) { model.toggleSpam(message.id) }
                 }
             }
-    }
-
-    private func label(_ name: String, _ unread: Int) -> String {
-        unread > 0 ? "\(name) \(unread)" : name
     }
 
     private var title: String {
@@ -175,5 +186,19 @@ struct MessageListView: View {
         }
         guard model.sidebarSelection == .allInboxes, model.accounts.count > 1 else { return nil }
         return model.account(message.accountID)?.email
+    }
+}
+
+/// Appears only when reading takes noticeably long, so quick switches do not flicker.
+private struct LoadingNotice: View {
+    @State private var visible = false
+
+    var body: some View {
+        ProgressView(L10n.tr("正在加载…"))
+            .opacity(visible ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: .milliseconds(150))
+                visible = !Task.isCancelled
+            }
     }
 }

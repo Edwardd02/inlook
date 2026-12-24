@@ -54,7 +54,7 @@ final class AppModel {
     var pinsCollapsed = UserDefaults.standard.bool(forKey: "pinsCollapsed") {
         didSet {
             UserDefaults.standard.set(pinsCollapsed, forKey: "pinsCollapsed")
-            if pinsCollapsed != oldValue { messages = []; reload() }
+            if pinsCollapsed != oldValue { resetList(); reload() }
         }
     }
     let attention = AttentionController()
@@ -65,7 +65,17 @@ final class AppModel {
     private var eventTask: Task<Void, Never>?
     var searchText = ""
     var searchNote: String?
-    private(set) var displayedQuery = ""
+    /// Conditions besides the keywords (spec 010 FR-1013). Not kept across launches.
+    var filter = ListFilter() {
+        didSet {
+            guard filter != oldValue else { return }
+            selectedMessageID = nil
+            reload()
+        }
+    }
+    /// Which list `messages` is; differs from `listKey` while the current one is still being read.
+    private(set) var displayedKey: ListKey?
+    private var listFailed = false
     var selectedMessageID: Int64? {
         didSet {
             if selectedMessageID != oldValue { leaveReply() }
@@ -78,6 +88,8 @@ final class AppModel {
     var preparingReply: Int64?
     var openComposer: ((UUID) -> Void)?
     var draftSelection: UUID?
+    /// Discarded in this run and still recoverable, oldest first (spec 010 FR-1009).
+    var discardedDrafts: [DiscardedDraft] = []
     /// The batch shown in the AI activity detail column.
     var aiBatchSelection: Int64?
     var draftRequest = 0
@@ -90,6 +102,8 @@ final class AppModel {
     private var storageTask: Task<Void, Never>?
 
     private var reloadTask: Task<Void, Never>?
+    private var loadingKey: ListKey?
+    private var reloadAgain = false
     private var loadingMore = false
     static let pageSize = 200
 
@@ -111,6 +125,33 @@ final class AppModel {
         // AI clients may start inlook in the background (spec 008 R804): listen without waiting for a window.
         if let service {
             Task { [ai] in await ai.start(service: service) }
+        }
+    }
+
+    /// For tests: a given service, no AI socket.
+    init(service: MailService) { self.service = service }
+
+    var listKey: ListKey {
+        ListKey(scope: scope, query: searchText, filter: filter.resolved(), pinsCollapsed: pinsCollapsed)
+    }
+
+    var listPhase: ListPhase {
+        ListPhase.of(current: listKey, displayed: displayedKey, count: messages.count + pinnedCount, failed: listFailed)
+    }
+
+    var isSearching: Bool { !searchText.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// An account in view is getting its first mail (FR-1007).
+    var receivingFirstMail: Bool {
+        let ids: [String]
+        switch sidebarSelection ?? .allInboxes {
+        case .folder(let id, _): ids = [id]
+        case .allInboxes: ids = accounts.map(\.id)
+        default: ids = []
+        }
+        return ids.contains { id in
+            guard let s = statuses[id], s.lastSuccess == nil, case .syncing = s.state else { return false }
+            return true
         }
     }
 
@@ -208,6 +249,8 @@ final class AppModel {
     func reloadAccounts() async {
         guard let service else { return }
         apply(await service.accounts())
+        discardedDrafts.removeAll { account($0.accountID) == nil }
+        if let id = filter.accountID, account(id) == nil { filter.accountID = nil }
         statuses = statuses.filter { account($0.key) != nil }
         await attention.reconcileAccounts(Set(accounts.map(\.id)))
         if case .folder(let id, _) = sidebarSelection, account(id) == nil { sidebarSelection = .allInboxes }
@@ -219,41 +262,71 @@ final class AppModel {
 
     // MARK: List
 
-    /// Reloads the current page(s), keeping how far the user has scrolled.
-    func reload(debounce: Duration = .zero) {
+    /// Forgets the shown list when the view changes; until the next one is read the list is “loading”, not empty.
+    private func resetList() {
+        messages = []
+        pinnedCount = 0
+        hasMore = false
+        displayedKey = nil
+    }
+
+    private func cancelReload() {
         reloadTask?.cancel()
-        let scope = self.scope
-        let query = searchText
-        let collapsed = pinsCollapsed
-        let limit = query == displayedQuery ? max(Self.pageSize, messages.count) : Self.pageSize
+        loadingKey = nil
+        reloadAgain = false
+    }
+
+    /// Reloads the current page(s), keeping how far the user has scrolled. Asking again for the list that is already
+    /// being read runs one more pass afterwards instead of starting over, so frequent sync events cannot starve it (FR-1006).
+    func reload(debounce: Duration = .zero) {
+        guard let service else { return }
+        let key = listKey
+        if loadingKey == key { reloadAgain = true; return }
+        cancelReload()
+        loadingKey = key
         reloadTask = Task {
             if debounce > .zero {
                 try? await Task.sleep(for: debounce)
                 if Task.isCancelled { return }
             }
-            guard let service else { return }
-            let page = await service.messages(in: scope, matching: query, page: PageRequest(offset: 0, limit: limit), excludingPinned: collapsed)
-            let counts = await service.unreadCounts()
-            if Task.isCancelled { return }
-            if sidebarSelection != .drafts, let id = selectedMessageID, !page.items.contains(where: { $0.id == id }) {
-                selectedMessageID = nil
-            }
-            displayedQuery = query
-            messages = page.items
-            hasMore = page.hasMore
-            pinnedCount = page.pinnedCount
-            searchNote = page.searchNote
-            unread = counts
+            repeat {
+                reloadAgain = false
+                let limit = key == displayedKey ? max(Self.pageSize, messages.count) : Self.pageSize
+                let page = await service.messages(in: key.scope, matching: key.query, page: PageRequest(offset: 0, limit: limit),
+                                                  excludingPinned: key.pinsCollapsed, filter: key.filter, keeping: selectedMessageID)
+                if Task.isCancelled { return }
+                show(page, for: key)
+                let counts = await service.unreadCounts()
+                if Task.isCancelled { return }
+                unread = counts
+            } while reloadAgain
+            loadingKey = nil
         }
     }
 
+    private func show(_ page: MessagePage, for key: ListKey) {
+        listFailed = page.failed
+        // A failed refresh keeps what is already on screen.
+        if page.failed, key == displayedKey, !messages.isEmpty { return }
+        if sidebarSelection != .drafts, let id = selectedMessageID, !page.items.contains(where: { $0.id == id }) {
+            selectedMessageID = nil
+        }
+        messages = page.items
+        hasMore = page.hasMore
+        pinnedCount = page.pinnedCount
+        searchNote = page.searchNote
+        displayedKey = key
+    }
+
     func loadMore() {
-        guard searchText == displayedQuery, hasMore, !loadingMore, let service else { return }
+        let key = listKey
+        guard key == displayedKey, hasMore, !loadingMore, let service else { return }
         loadingMore = true
-        let scope = self.scope, query = searchText, offset = messages.count, collapsed = pinsCollapsed
+        let offset = messages.count
         Task {
-            let page = await service.messages(in: scope, matching: query, page: PageRequest(offset: offset, limit: Self.pageSize), excludingPinned: collapsed)
-            if scope == self.scope && query == searchText && offset == messages.count && collapsed == pinsCollapsed {
+            let page = await service.messages(in: key.scope, matching: key.query, page: PageRequest(offset: offset, limit: Self.pageSize),
+                                              excludingPinned: key.pinsCollapsed, filter: key.filter, keeping: selectedMessageID)
+            if key == displayedKey && key == listKey && offset == messages.count && !page.failed {
                 let existing = Set(messages.map(\.id))
                 messages += page.items.filter { !existing.contains($0.id) }
                 hasMore = page.hasMore
@@ -267,14 +340,21 @@ final class AppModel {
         aiBatchSelection = nil
         if sidebarSelection == .drafts { Task { await loadDrafts() } }
         if sidebarSelection == .aiActivity { ai.markViewed() }
-        messages = []
         selectedMessageID = nil
+        // One account's folder needs no account condition; the others stay (FR-1013).
+        switch sidebarSelection {
+        case .folder, .archive, .archiveFolder: filter.accountID = nil
+        default: break
+        }
+        resetList()
         reload()
     }
 
     func categoryChanged() {
-        messages = []
         selectedMessageID = nil
+        // Archives have no 其它.
+        if category == .other, let id = filter.accountID, account(id)?.isArchive == true { filter.accountID = nil }
+        resetList()
         reload()
     }
 
@@ -297,8 +377,8 @@ final class AppModel {
                 sidebarSelection = .allInboxes; composeNotice = L10n.tr("通知对应的账号已移除。"); reload(); return
             }
             sidebarSelection = .folder(accountID, .inbox)
-            category = .primary; searchText = ""; selectedMessageID = nil
-            reloadTask?.cancel()
+            category = .primary; searchText = ""; filter = ListFilter(); selectedMessageID = nil
+            cancelReload()
             var page = await service.messages(in: scope, matching: "", page: PageRequest(), excludingPinned: pinsCollapsed)
             if let target, let selected = try? await service.notificationMessage(target) {
                 if selected.pinnedAt != nil { pinsCollapsed = false }
@@ -309,7 +389,7 @@ final class AppModel {
                     page = await service.messages(in: scope, matching: "", page: PageRequest(offset: found.count), excludingPinned: pinsCollapsed)
                     found += page.items
                 }
-                reloadTask?.cancel()
+                cancelReload()
                 messages = found; pinnedCount = page.pinnedCount; hasMore = page.hasMore
                 if found.contains(where: { $0.id == selected.id }) { selectedMessageID = selected.id }
                 else { composeNotice = L10n.tr("通知对应的邮件已不在主要收件箱中。") }
@@ -317,7 +397,8 @@ final class AppModel {
                 messages = page.items; pinnedCount = page.pinnedCount; hasMore = page.hasMore
                 if target != nil { composeNotice = L10n.tr("通知对应的邮件已不存在，已打开收件箱。") }
             }
-            displayedQuery = ""
+            listFailed = page.failed
+            displayedKey = listKey
         }
     }
 
@@ -326,9 +407,9 @@ final class AppModel {
     /// Counts the unread messages in the current view and asks for confirmation (FR-102).
     func requestMarkAllRead() {
         guard let service else { return }
-        let scope = self.scope, query = searchText
+        let key = listKey
         Task {
-            let n = await service.unreadIDs(in: scope, matching: query).count
+            let n = await service.unreadIDs(in: key.scope, matching: key.query, filter: key.filter).count
             if n > 0 { markAllReadCount = n }
         }
     }
@@ -336,10 +417,10 @@ final class AppModel {
     func confirmMarkAllRead() {
         markAllReadCount = nil
         guard let service else { return }
-        let scope = self.scope, query = searchText
+        let key = listKey
         for i in messages.indices { messages[i].seen = true }
         Task {
-            await service.markAllRead(in: scope, matching: query)
+            await service.markAllRead(in: key.scope, matching: key.query, filter: key.filter)
             reload()
         }
     }
@@ -347,6 +428,7 @@ final class AppModel {
     /// Whether the current view has anything unread (disables the command otherwise).
     var canMarkAllRead: Bool {
         if sidebarSelection == .drafts { return false }
+        if filter.isActive { return hasMore || messages.contains { !$0.seen } }
         if case .folder(_, .sent)? = sidebarSelection { return messages.contains { !$0.seen } }
         if sidebarSelection?.archiveID != nil { return messages.contains { !$0.seen } }
         return unreadCount(for: category) > 0 || messages.contains { !$0.seen }

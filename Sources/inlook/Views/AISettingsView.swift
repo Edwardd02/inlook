@@ -55,6 +55,9 @@ struct AISettingsView: View {
                            isOn: Binding(get: { ai.settings.effectiveCanDraft }, set: { ai.update(canDraft: $0) }))
                 permission(L10n.tr("移入垃圾箱"), L10n.tr("像“标为垃圾”一样移动并记住发件人，可在 AI 操作记录中撤销。"),
                            isOn: Binding(get: { ai.settings.effectiveCanMoveJunk }, set: { ai.update(canMoveJunk: $0) }))
+                permission(L10n.tr("一次移动多封前先让我确认"), L10n.tr("先在 inlook 列出影响的账号、邮件和发件人，你确认后才移动。关闭后 AI 会直接移动，仍可撤销。"),
+                           isOn: Binding(get: { ai.confirmsBatches }, set: { ai.setConfirmsBatches($0) }))
+                    .disabled(!ai.settings.effectiveCanMoveJunk)
             }
             .disabled(!ai.settings.enabled)
 

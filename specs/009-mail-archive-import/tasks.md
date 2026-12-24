@@ -193,6 +193,8 @@ T042 MboxSource  ·  T043 EMLSource
 
 ## Phase 8: Convergence
 
+> **2026-12-19 搁置**：用户决定 spec 009 暂不继续。T055、T056 与本阶段 T057–T063 保留为未完成，恢复时从这里接着做。
+
 - [ ] T057 在 `Sources/inlook/Views/AttachmentBar.swift` 让阅读区的附件可拖到访达或其他应用（经 `MailService.attachmentFile` 取文件，存档邮件从原件取出、离线可用） per FR-910 (partial)
 - [ ] T058 在 `Sources/inlook/Views/ArchiveImportSheet.swift` 与 `Sources/MyMailCore/Service/ArchiveService.swift` 支持导入到已有存档时选择已有目标文件夹，并写入 `data-model.md` ArchiveImport.target_folder_id per FR-902 (partial)
 - [ ] T059 改正 `README.md`“导入历史邮件存档”与 `specs/009-mail-archive-import/quickstart.md`“真实数据验收”中新版 Outlook 的导出说明：新版不能全选拖出 .eml，只能用“文件 → 另存为...”逐封存（已在新版 Outlook 实测） per FR-901 (contradicts)

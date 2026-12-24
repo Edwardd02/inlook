@@ -131,6 +131,8 @@
 
 ### 3.6 `move_to_junk` — 需“移入垃圾箱”权限；`destructiveHint: false`、`idempotentHint: true`
 
+> 010 起，一次移动多封默认先等用户在 inlook 中确认，返回 `awaiting_confirmation`；见 [010 契约](../../010-experience-polish/contracts/mcp-server.md)。
+
 输入：
 
 ```json

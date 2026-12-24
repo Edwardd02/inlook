@@ -54,6 +54,11 @@ public struct ComposeDraft: Codable, Identifiable, Equatable, Sendable {
     public var incompleteBody = false
     public var submissionState: SubmissionState = .editable
 
+    /// Something is typed into 收件人, 抄送 or 密送; whether it is valid is checked when sending (spec 010 FR-1004).
+    public var hasRecipients: Bool {
+        (to + cc + bcc).contains { !$0.isWhitespace && !",;，；".contains($0) }
+    }
+
     public init(accountID: String, kind: ComposeKind = .new) {
         self.accountID = accountID
         self.kind = kind

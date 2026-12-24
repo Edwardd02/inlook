@@ -14,7 +14,7 @@ struct AIJunkTests {
             MessageSpec(subject: "又一封大促", fromAddress: "promo@shop.com"),
             MessageSpec(subject: "中奖", fromAddress: "scam@x.com"),
             MessageSpec(subject: "朋友", fromAddress: "friend@x.com"),
-        ])
+        ], confirm: false)
         let r = try await t.call("move_to_junk", ["items": items([
             (try await t.id("大促"), "marketing", "促销广告"), (try await t.id("中奖"), "spam", "诈骗"),
         ])])
@@ -94,7 +94,7 @@ struct AIJunkTests {
         let t = try await AIHarness([
             MessageSpec(subject: "周报", fromAddress: "team@work.com"),
             MessageSpec(subject: "推销", fromAddress: "ads@shop.com"),
-        ])
+        ], confirm: false)
         _ = try await t.call("move_to_junk", ["items": items([
             (try await t.id("周报"), "marketing", "看起来像群发"), (try await t.id("推销"), "marketing", "推销"),
         ])])

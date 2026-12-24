@@ -59,3 +59,47 @@ struct ComposeModelTests {
         #expect(ComposeField.matching(name) == .to)
     }
 }
+
+@Suite("写信保存状态")
+@MainActor struct ComposeSaveStateTests {
+    @Test func failureIsNotCalledSaved() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let service = try MailService(directory: url)
+        let editor = ComposeModel(draft: ComposeDraft(accountID: "missing"), service: service)
+        #expect(editor.saveState == .untouched)
+        editor.draft.body = "内容"
+        #expect(editor.saveState == .saving)
+        #expect(await editor.flush() == false)
+        #expect(editor.saveState == .failed)
+        editor.draft.body = "再改"
+        #expect(editor.saveState == .saving)
+        let restored = ComposeDraft(accountID: "missing")
+        #expect(ComposeModel(draft: restored, service: service, restored: true).saveState == .saved(restored.updatedAt))
+    }
+
+    @Test func recipientsMayBeInAnyField() {
+        var d = ComposeDraft(accountID: "a")
+        #expect(!d.hasRecipients)
+        d.to = " , ；"
+        #expect(!d.hasRecipients)
+        d.bcc = "x@y.z"
+        #expect(d.hasRecipients)
+    }
+
+    @Test func discardingAnEditedDraftOffersUndo() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let service = try MailService(directory: url)
+        let model = AppModel(service: service)
+        let editor = ComposeModel(draft: ComposeDraft(accountID: "missing"), service: service)
+        editor.owner = model
+        await editor.discard()
+        #expect(model.discardedDrafts.isEmpty) // nothing was written
+        let second = ComposeModel(draft: ComposeDraft(accountID: "missing"), service: service)
+        second.owner = model
+        second.draft.subject = "主题"
+        await second.discard()
+        #expect(second.finished && model.discardedDrafts.map(\.subject) == ["主题"])
+    }
+}

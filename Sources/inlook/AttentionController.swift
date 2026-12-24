@@ -58,7 +58,7 @@ final class AttentionController: NSObject, UNUserNotificationCenterDelegate {
 
     func updateBadge(_ count: Int) {
         unread = count
-        NSApp.dockTile.badgeLabel = dockEnabled && count > 0 ? String(count) : nil
+        NSApp?.dockTile.badgeLabel = dockEnabled && count > 0 ? String(count) : nil
     }
     func setDock(_ enabled: Bool) {
         dockEnabled = enabled

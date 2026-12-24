@@ -7,6 +7,15 @@ public actor AIJunkService {
     /// Messages being moved right now; a concurrent request for the same message is skipped (R808).
     private var inFlight = Set<Int64>()
     static let maxItems = 50
+    /// Requests waiting for the user (spec 010 FR-1017).
+    private(set) var proposals: [AIJunkProposal] = []
+    private var nextProposal: Int64 = -1
+    static let maxProposals = 20
+    /// When mail was last moved without asking. Moving one by one within a minute is asked about like a batch.
+    private var lastDirectMove: Date?
+    static let directMoveInterval: TimeInterval = 60
+    /// Single messages past the gate whose move has not claimed them yet.
+    private var admitted = Set<Int64>()
 
     init(mail: MailService) {
         self.mail = mail
@@ -46,7 +55,116 @@ public actor AIJunkService {
             let reason = (try item.string("reason") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             requests.append(Request(id: id, category: category, reason: reason))
         }
-        return try await move(requests, policy: policy, client: client)
+        guard mail.aiConfirmsBatches else { return try await move(requests, policy: policy, client: client) }
+        return try await gate(requests, policy: policy, client: client)
+    }
+
+    // MARK: Confirmation in inlook (spec 010 contracts/mcp-server.md)
+
+    /// Moves a single message at once; anything more waits for the user and changes nothing yet.
+    private func gate(_ requests: [Request], policy: AIAccessPolicy, client: MCPClient) async throws -> JSONValue {
+        var eligible: [AIJunkProposal.Item] = []
+        var results: [JSONValue] = []
+        var seen = Set<Int64>()
+        for request in requests where seen.insert(request.id).inserted {
+            let queued = (try? await mail.store.hasPendingMove(request.id)) ?? false
+            var checked = await check(request.id, policy: policy)
+            if queued, checked.reason == nil { checked.reason = "in_progress" }
+            if let m = checked.message, checked.reason == nil {
+                eligible.append(.init(id: request.id, accountID: m.summary.accountID, sender: m.summary.fromAddress,
+                                      senderName: m.summary.fromName, subject: m.summary.subject, category: request.category,
+                                      reason: String(request.reason.prefix(MailStore.aiReasonLimit))))
+                results.append(["id": .int(request.id), "status": "awaiting_confirmation"])
+            } else {
+                results.append(Self.skipped(request.id, checked.reason ?? "not_found"))
+            }
+        }
+        let ids = Set(eligible.map(\.id))
+        let other = try await mail.store.otherInboxMail(senders: Set(eligible.map { MailStore.normalized($0.sender) }), excluding: ids)
+
+        // No suspension from here to the decision, so concurrent requests cannot both count as the single one.
+        let now = mail.env.now()
+        if eligible.count <= 1 {
+            let recent = lastDirectMove.map { abs(now.timeIntervalSince($0)) < Self.directMoveInterval } ?? false
+            guard let one = eligible.first, !recent, admitted.isDisjoint(with: ids) else {
+                if let one = eligible.first, admitted.contains(one.id) || inFlight.contains(one.id) {
+                    return waiting([Self.skipped(one.id, "in_progress")], held: false)
+                }
+                if eligible.isEmpty { return try await move(requests, policy: policy, client: client) }
+                return try hold(eligible, results: results, other: other, client: client, at: now)
+            }
+            lastDirectMove = now
+            admitted.insert(one.id)
+            defer { admitted.remove(one.id) }
+            return try await move(requests, policy: policy, client: client)
+        }
+        return try hold(eligible, results: results, other: other, client: client, at: now)
+    }
+
+    private func hold(_ items: [AIJunkProposal.Item], results: [JSONValue], other: [String: Int],
+                      client: MCPClient, at now: Date) throws -> JSONValue {
+        let ids = Set(items.map(\.id))
+        if proposals.contains(where: { $0.clientName == client.name && Set($0.items.map(\.id)) == ids }) {
+            return waiting(results, held: true)
+        }
+        guard proposals.count < Self.maxProposals else {
+            throw AIToolFailure(.unavailable, L10n.tr("等待用户确认的请求太多，请先让用户在 inlook 的“AI 操作”中处理。"))
+        }
+        proposals.append(AIJunkProposal(id: nextProposal, clientName: client.name, createdAt: now, items: items, otherMail: other))
+        nextProposal -= 1
+        mail.emit(.aiActivityChanged)
+        return waiting(results, held: true)
+    }
+
+    private func waiting(_ results: [JSONValue], held: Bool) -> JSONValue {
+        var out: [String: JSONValue] = ["batch": .null, "results": .array(results), "sender_rules_added": .array([])]
+        if held {
+            out["awaiting_confirmation"] = true
+            out["note"] = .string(L10n.tr("尚未移动任何邮件。请告诉用户到 inlook 的“AI 操作”中查看影响范围并确认。"))
+        } else {
+            out["note"] = .string(L10n.tr("用户可在 inlook 的 AI 操作记录中撤销。"))
+        }
+        return .object(out)
+    }
+
+    /// The user confirmed `messages` of a request. Permission, accounts and each message are checked again (FR-1019).
+    func approve(_ id: Int64, messages: Set<Int64>) async throws -> AIJunkApproval {
+        guard let index = proposals.firstIndex(where: { $0.id == id }) else { return AIJunkApproval() }
+        // Taken out first, so a second click cannot run it twice; put back when nothing could be done.
+        let proposal = proposals.remove(at: index)
+        do {
+            let policy = AIAccessPolicy(try await mail.store.aiAccessSettings())
+            try policy.require(.moveJunk)
+            var requests: [Request] = []
+            for item in proposal.items where messages.contains(item.id) {
+                // A mailbox reset can give the same id to other mail.
+                guard let m = try await mail.store.message(id: item.id), m.summary.accountID == item.accountID,
+                      m.summary.fromAddress == item.sender, m.summary.subject == item.subject else { continue }
+                requests.append(Request(id: item.id, category: item.category, reason: item.reason))
+            }
+            let result = try await move(requests, policy: policy, client: MCPClient(name: proposal.clientName, version: ""))
+            mail.emit(.aiActivityChanged)
+            let moved = result["results"]?.array?.filter { $0["status"]?.string != "skipped" }.count ?? 0
+            return AIJunkApproval(batch: result["batch"]?.int, moved: moved, skipped: messages.count - moved)
+        } catch {
+            proposals.insert(proposal, at: min(index, proposals.count))
+            throw error
+        }
+    }
+
+    func decline(_ id: Int64) {
+        proposals.removeAll { $0.id == id }
+        mail.emit(.aiActivityChanged)
+    }
+
+    /// Whether the AI may move this message now, and why not.
+    private func check(_ id: Int64, policy: AIAccessPolicy) async -> (message: StoredMessage?, reason: String?) {
+        guard let m = try? await mail.store.message(id: id), policy.allows(account: m.summary.accountID) else { return (nil, "not_found") }
+        if m.summary.folderRole == .archive { return (m, "archive") }
+        if m.summary.folderRole != .inbox { return (m, "not_in_inbox") }
+        if m.summary.pinnedAt != nil { return (m, "pinned") }
+        // Nothing suspends after the read above: `move` relies on it to claim the message.
+        return (m, inFlight.contains(id) ? "in_progress" : nil)
     }
 
     func move(_ requests: [Request], policy: AIAccessPolicy, client: MCPClient) async throws -> JSONValue {
@@ -62,12 +180,11 @@ public actor AIJunkService {
         var archived = false
         for request in requests {
             guard seen.insert(request.id).inserted else { continue }
-            guard let m = try? await store.message(id: request.id), policy.allows(account: m.summary.accountID) else {
-                results.append(Self.skipped(request.id, "not_found")); continue
+            let checked = await check(request.id, policy: policy)
+            guard let m = checked.message, checked.reason == nil else {
+                if checked.reason == "archive" { archived = true }
+                results.append(Self.skipped(request.id, checked.reason ?? "not_found")); continue
             }
-            if m.summary.folderRole == .archive { archived = true; results.append(Self.skipped(request.id, "archive")); continue }
-            if m.summary.folderRole != .inbox { results.append(Self.skipped(request.id, "not_in_inbox")); continue }
-            if m.summary.pinnedAt != nil { results.append(Self.skipped(request.id, "pinned")); continue }
             // Claim the message before any suspension point, so a concurrent request cannot claim it too.
             guard inFlight.insert(m.summary.id).inserted else { results.append(Self.skipped(request.id, "in_progress")); continue }
             defer { inFlight.remove(m.summary.id) }

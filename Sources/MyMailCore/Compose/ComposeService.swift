@@ -28,7 +28,7 @@ extension MailService {
     public func drafts() async throws -> [DraftSummary] { try await store.drafts() }
     public func draft(id: UUID) async throws -> ComposeDraft? { try await store.draft(id: id) }
 
-    private func checkEditable(_ id: UUID) throws {
+    func checkEditable(_ id: UUID) throws {
         guard !retiredDrafts.contains(id) else { throw ComposeError.staleDraft }
         guard !submitting.contains(id) else { throw ComposeError.busy }
     }
@@ -51,22 +51,12 @@ extension MailService {
         }
     }
 
-    public func discardDraft(id: UUID) async throws {
-        try checkEditable(id)
-        submitting.insert(id)
-        defer { submitting.remove(id) }
-        try await store.discardDraft(id: id)
-        try? await store.aiDraftDiscarded(id)
-        retireDraft(id)
-        emit(.aiActivityChanged)
-    }
-
     func retireDraft(_ id: UUID) {
         retiredDrafts.insert(id)
         try? FileManager.default.removeItem(at: draftDirectory(id))
     }
 
-    private nonisolated func draftDirectory(_ id: UUID) -> URL {
+    nonisolated func draftDirectory(_ id: UUID) -> URL {
         directory.appendingPathComponent("Drafts/\(id.uuidString)", isDirectory: true)
     }
 

@@ -36,7 +36,7 @@ struct AIEdgeCaseTests {
         let t = try await AIHarness([
             MessageSpec(subject: "促销一", fromAddress: "promo@shop.com"),
             MessageSpec(subject: "促销二", fromAddress: "promo@shop.com"),
-        ])
+        ], confirm: false)
         let first = try await t.id("促销一")
         let second = try await t.id("促销二")
         let r = try await t.call("move_to_junk", ["items": items([(first, "marketing", "x"), (second, "marketing", "x")])])

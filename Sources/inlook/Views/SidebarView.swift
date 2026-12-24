@@ -16,9 +16,9 @@ struct SidebarView: View {
                     .badge(model.drafts.count)
                     .tag(SidebarItem.drafts)
                 // Shown once AI access has been turned on (spec 008 contracts/ui.md).
-                if model.ai.settings.everEnabled || !model.ai.activity.isEmpty {
+                if model.ai.settings.everEnabled || !model.ai.activity.isEmpty || !model.ai.proposals.isEmpty {
                     Label(L10n.tr("AI 操作"), systemImage: "sparkles")
-                        .badge(model.sidebarSelection == .aiActivity ? 0 : model.ai.newActivity)
+                        .badge((model.sidebarSelection == .aiActivity ? 0 : model.ai.newActivity) + model.ai.proposals.count)
                         .tag(SidebarItem.aiActivity)
                 }
             }
@@ -49,14 +49,8 @@ struct SidebarView: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 14) {
-                    Button { model.showingAddAccount = true } label: {
-                        Label(L10n.tr("添加账号"), systemImage: "plus")
-                    }
-                    Button { ArchiveImportPanel.choose { model.archives.prepare($0) } } label: {
-                        Label(L10n.tr("导入存档"), systemImage: "archivebox")
-                    }
-                    .help(L10n.tr("导入 .olm、.mbox 或 .eml 邮件存档（⇧⌘I）"))
+                Button { model.showingAddAccount = true } label: {
+                    Label(L10n.tr("添加账号"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
             }

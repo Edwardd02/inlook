@@ -2,6 +2,11 @@ import Foundation
 import Observation
 import MyMailCore
 
+/// What the editor says about the local copy (spec 010 FR-1003).
+enum DraftSaveState: Equatable {
+    case untouched, saving, saved(Date), failed
+}
+
 @MainActor @Observable
 final class ComposeModel {
     private let service: MailService
@@ -9,6 +14,8 @@ final class ComposeModel {
     private var snapshot: ComposeDraft
     private var savedRevision: Int
     private var edited: Bool
+    private var savedAt: Date
+    private var saveFailed = false
     private(set) var sending = false
     private(set) var finished = false
     var signatureNotice: String?
@@ -26,6 +33,7 @@ final class ComposeModel {
         snapshot = draft
         savedRevision = draft.revision
         edited = restored
+        savedAt = draft.updatedAt
         if restored && draft.automaticSignature == nil { snapshot.signatureEdited = true }
     }
 
@@ -41,6 +49,12 @@ final class ComposeModel {
             edited = true
             changed()
         }
+    }
+
+    var saveState: DraftSaveState {
+        if saveFailed { return .failed }
+        if !edited { return .untouched }
+        return savedRevision < snapshot.revision ? .saving : .saved(savedAt)
     }
 
     private func updateSignature(for accountID: String) {
@@ -60,6 +74,7 @@ final class ComposeModel {
         guard edited else { return }
         snapshot.revision += 1
         snapshot.updatedAt = Date()
+        saveFailed = false
         timer?.cancel()
         timer = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
@@ -77,9 +92,12 @@ final class ComposeModel {
                 do {
                     try await service.saveDraft(copy)
                     savedRevision = copy.revision
+                    savedAt = Date()
+                    saveFailed = false
                     await owner?.loadDrafts()
                 } catch {
                     self.error = ComposeError.saveFailed.localizedDescription
+                    saveFailed = true
                     return false
                 }
             }
@@ -216,11 +234,14 @@ final class ComposeModel {
         sending = true
         defer { sending = false }
         timer?.cancel()
+        signatureUpdate?.cancel()
         for task in imports.values { task.cancel() }
         _ = await write?.value
         do {
-            try await service.discardDraft(id: snapshot.id)
+            // The window's content, not the last save, is what undo brings back.
+            let held = try await service.discardDraft(id: snapshot.id, latest: edited ? snapshot : nil)
             finish()
+            owner?.didDiscard(held)
             await owner?.loadDrafts()
         } catch { self.error = L10n.tr("丢弃失败，请重试") }
     }

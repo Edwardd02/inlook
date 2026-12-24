@@ -12,7 +12,7 @@ struct AIHarness {
     let client = MCPClient(name: "Test AI", version: "1")
 
     init(_ specs: [MessageSpec], options: FakeIMAPServer.Options = .init(), junk: [MessageSpec] = [], sent: [MessageSpec] = [],
-         host: String = "imap.gmail.com", enable: Bool = true, draft: Bool = true, move: Bool = true) async throws {
+         host: String = "imap.gmail.com", enable: Bool = true, draft: Bool = true, move: Bool = true, confirm: Bool = true) async throws {
         server = FakeIMAPServer(options: options)
         for s in specs { _ = server.addMessage(s) }
         for s in junk { _ = server.addMessage(to: "[Gmail]/Spam", s) }
@@ -21,6 +21,7 @@ struct AIHarness {
         account = try await h.addAccount(server, host: host)
         await h.service.syncNow(account.id)
         ai = AIService(mail: h.service)
+        if !confirm { h.service.setAIConfirmsBatches(false) }
         if enable {
             try await h.store.setAIAccess(enabled: true, canRead: true, canDraft: draft, canMoveJunk: move)
             try await h.store.setAIAccount(account.id, open: true)
