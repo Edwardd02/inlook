@@ -58,7 +58,7 @@ if [ -n "$IDENTITY" ]; then
   # 包内的辅助程序要先单独签名，再签整个应用
   codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/MacOS/inlook-mcp" >/dev/null
   codesign --force --options runtime --sign "$IDENTITY" "$APP" >/dev/null
-  echo "已使用 Apple Development 证书签名"
+  if [ "$IDENTITY" = "-" ]; then echo "已使用临时签名"; else echo "已使用开发证书签名"; fi
 else
   codesign --force --sign - "$APP/Contents/MacOS/inlook-mcp" >/dev/null
   codesign --force --sign - "$APP" >/dev/null
